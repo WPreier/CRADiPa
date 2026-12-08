@@ -14,13 +14,14 @@
 //! - `CRADIPA_RESOLVER_BASE_URL`: Basis-URL für GS1 Digital Links
 
 use cradipa_connectors::JsonCatalogAdapter;
+use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
 use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
 use cradipa_edge::{EdgeServices, build_router};
 use cradipa_mcp::McpRouter;
 use cradipa_policy::RegorusPolicyEngine;
 use cradipa_ports::{
-    CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort, PackagingCompliancePort,
-    PolicyEvaluator,
+    AttestationPort, AttestationVerifier, CatalogSource, ComplianceVault, DataCarrierEncoder,
+    DppRegistryPort, PackagingCompliancePort, PolicyEvaluator,
 };
 use cradipa_ppwr::LocalPpwrAdapter;
 use cradipa_vault::{InMemoryVault, JsonFileVault};
@@ -71,6 +72,13 @@ async fn main() {
     let packaging: Arc<dyn PackagingCompliancePort> = Arc::new(LocalPpwrAdapter);
     let carrier: Arc<dyn DataCarrierEncoder> = Arc::new(QrDataCarrierAdapter);
     let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
+    let issuer_did = env::var("CRADIPA_ISSUER_DID").ok();
+    let crypto_engine = SdJwtAttestationEngine::new(Ed25519IssuerKey::from_seed(
+        load_issuer_seed_from_env(),
+        issuer_did,
+    ));
+    let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
+    let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
     let mcp = Arc::new(McpRouter::new(
         Arc::clone(&policy),
         Arc::clone(&packaging),
@@ -83,6 +91,8 @@ async fn main() {
         packaging,
         carrier,
         registry,
+        attestation_issuer,
+        attestation_verifier,
         mcp,
         resolver_base_url,
     });
@@ -94,4 +104,28 @@ async fn main() {
     axum::serve(listener, app)
         .await
         .expect("HTTP-Server-Fehler");
+}
+
+fn load_issuer_seed_from_env() -> [u8; 32] {
+    if let Ok(hex) = env::var("CRADIPA_ISSUER_SEED_HEX")
+        && hex.len() == 64
+    {
+        let mut out = [0u8; 32];
+        let mut ok = true;
+        for (i, chunk) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+            if let Ok(s) = std::str::from_utf8(chunk)
+                && let Ok(b) = u8::from_str_radix(s, 16)
+            {
+                out[i] = b;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            return out;
+        }
+    }
+    // Deterministischer Entwicklungs-Fallback (für Produktion zwingend CRADIPA_ISSUER_SEED_HEX / KMS setzen!)
+    [0x43; 32]
 }

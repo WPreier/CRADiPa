@@ -399,17 +399,59 @@ pub trait CatalogSource: Send + Sync {
     fn fetch_envelopes(&self) -> Result<Vec<ComplianceEnvelope>, PortError>;
 }
 
-/// Austauschbarer Privacy-/Attestierungs-Port (Stufe 1: SD-JWT/BBS+, Stufe 2: SP1/Noir zkVM).
+/// Verifiziertes Ergebnis einer kryptografischen Compliance-Attestierung.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifiedAttestation {
+    /// Signatur und selektive Offenlegungen kryptografisch gültig?
+    pub valid: bool,
+    /// Kennung des Verifikations-Backends (z. B. `sd-jwt-ed25519`, künftig `zk-sp1`).
+    pub verifier_backend: String,
+    /// Aussteller-Identität (DID / EUBW).
+    pub issuer_did: String,
+    /// Geprüfte Produkt-GTIN.
+    pub gtin: String,
+    /// Verifizierte Compliance-Ampel.
+    pub overall: TrafficLight,
+    /// Versioniertes Regelpaket der zugrundeliegenden Prüfung.
+    pub policy_pack_version: String,
+    /// Selektiv offengelegte und gegen `_sd` verifizierte Claims.
+    pub disclosed_claims: BTreeMap<String, serde_json::Value>,
+    /// Anzahl kryptografisch gebundener, aber bewusst verborgener Claims.
+    pub hidden_claim_count: usize,
+    /// Optionaler SHA-256 Merkle-Root der lokalen SBOM (ohne Roh-SBOM-Leak).
+    pub sbom_merkle_root: Option<String>,
+    /// Optionaler SHA-256 Merkle-Root der Verpackungs-BOM.
+    pub packaging_merkle_root: Option<String>,
+}
+
+/// Austauschbarer Privacy-/Attestierungs-Port (Aussteller-Seite:
+/// Stufe 1 SD-JWT/Ed25519/BBS+, Stufe 2 SP1/Noir zkVM oder EUBW-QESeal-Proxy).
 pub trait AttestationPort: Send + Sync {
     /// Kennung des kryptografischen Backends.
     fn backend_id(&self) -> &'static str;
 
+    /// DID / Identität des Ausstellers.
+    fn issuer_did(&self) -> &str;
+
     /// Erzeugt ein signiertes öffentliches Compliance-Attestat (ohne interne Rohdaten).
+    ///
+    /// Über `disclose_claims` kann optional eingeschränkt werden, welche selektiven
+    /// Claims offengelegt werden (`None` = alle Standard-Disclosures anhängen).
     fn issue_public_attestation(
         &self,
         envelope: &ComplianceEnvelope,
         decision: &PolicyDecision,
+        disclose_claims: Option<&[String]>,
     ) -> Result<String, PortError>;
+}
+
+/// Austauschbarer Verifikations-Port (Prüfer-Seite: Edge, Föderations-Node, Browser-WASM, CLI).
+pub trait AttestationVerifier: Send + Sync {
+    /// Kennung des Verifikations-Backends.
+    fn backend_id(&self) -> &'static str;
+
+    /// Prüft ein kryptografisches Attestat (Signatur, Integrität, Selective-Disclosure-Hashes).
+    fn verify_attestation(&self, token: &str) -> Result<VerifiedAttestation, PortError>;
 }
 
 /// Generischer interner Proxy-Port für austauschbare externe Dienste

@@ -9,6 +9,15 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.4.0] - 2026-12-08
+
+### Hinzugefügt
+- **`crates/cradipa-crypto` (WP 2.1 / ADR-0010):** Reine Rust Stufe-1-Kryptografie (`no_std`/WASM-ready) hinter den entkoppelten Ports `AttestationPort` & `AttestationVerifier`:
+  - `Ed25519` (`EdDSA`) Signierung & Verifikation (`ed25519-dalek` mit `zeroize`) + `did:key` / `did:web`.
+  - **SD-JWT VC (RFC 9901, `dc+sd-jwt`)** inkl. schlüsselloser selektiver Offenlegung (`present_sd_jwt`) und `_sd`-Manipulationsprüfung.
+  - Kanonische **SHA-256 Merkle-Commitments & Inclusion-Proofs** (`merkle.rs`) für SBOMs und Verpackungs-BOMs.
+- **`crates/cradipa-edge`:** Neue Endpunkte `GET /api/v1/public/attestation/{gtin}` (inkl. `?disclose=...` Parameter) und `POST /api/v1/verify/attestation` strikt über `Arc<dyn AttestationPort>` / `Arc<dyn AttestationVerifier>`.
+
 ## [0.3.0] - 2026-12-08
 
 ### Hinzugefügt

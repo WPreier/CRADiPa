@@ -1,0 +1,20 @@
+[package]
+name = "cradipa-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Stufe-1 Privacy- & Kryptografie-Adapter: Ed25519, RFC 9901 SD-JWT VC, Selective Disclosure & SHA-256 Merkle-Commitments"
+
+[dependencies]
+base64 = { workspace = true }
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

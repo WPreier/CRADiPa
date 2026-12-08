@@ -28,9 +28,10 @@ use axum::{Json, Router};
 use cradipa_connectors::CsvCatalogAdapter;
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_ports::{
-    CarrierFormat, CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort,
-    EprShipmentRecord, EvaluationContext, PackagingCompliancePort, PolicyEvaluator,
-    PublicCraSummary, PublicDppSummary, PublicGpsrSummary, PublicPassportDto, PublicPpwrSummary,
+    AttestationPort, AttestationVerifier, CarrierFormat, CatalogSource, ComplianceVault,
+    DataCarrierEncoder, DppRegistryPort, EprShipmentRecord, EvaluationContext,
+    PackagingCompliancePort, PolicyEvaluator, PublicCraSummary, PublicDppSummary,
+    PublicGpsrSummary, PublicPassportDto, PublicPpwrSummary,
 };
 use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,10 @@ pub struct EdgeServices {
     pub carrier: Arc<dyn DataCarrierEncoder>,
     /// Austauschbarer EU-DPP-Registry-Proxy.
     pub registry: Arc<dyn DppRegistryPort>,
+    /// Austauschbarer Attestierungs-Aussteller (Stufe 1 SD-JWT/Ed25519, künftig BBS+/zkVM/EUBW).
+    pub attestation_issuer: Arc<dyn AttestationPort>,
+    /// Austauschbarer Attestierungs-Verifier.
+    pub attestation_verifier: Arc<dyn AttestationVerifier>,
     /// Interner MCP-Router über dieselben Ports.
     pub mcp: Arc<McpRouter>,
     /// Basis-URL für GS1 Digital Links (z. B. `https://id.cradipa.eu` oder `http://localhost:8787`).
@@ -71,6 +76,14 @@ pub fn build_router(services: EdgeServices) -> Router {
             "/api/v1/public/passport/{gtin}",
             get(handle_get_public_passport),
         )
+        .route(
+            "/api/v1/public/attestation/{gtin}",
+            get(handle_issue_attestation),
+        )
+        .route(
+            "/api/v1/verify/attestation",
+            post(handle_verify_attestation),
+        )
         .route("/api/v1/ppwr/assess", post(handle_assess_ppwr))
         .route("/api/v1/epr/record", post(handle_record_epr))
         .route("/api/v1/epr/summary", get(handle_epr_summary))
@@ -87,7 +100,8 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
         "version": env!("CARGO_PKG_VERSION"),
         "adapters": {
             "vault": svc.vault.backend_id(),
-            "policy": svc.policy.engine_id()
+            "policy": svc.policy.engine_id(),
+            "attestation": svc.attestation_issuer.backend_id()
         }
     }))
 }
@@ -354,6 +368,69 @@ fn build_public_passport(
 }
 
 #[derive(Debug, Deserialize)]
+struct AttestationQuery {
+    #[serde(default = "default_country")]
+    country: String,
+    #[serde(default = "default_eval_date")]
+    date: String,
+    /// Kommagetrennte Liste selektiv offenzulegender Claim-Namen (leer = alle Standard-Disclosures).
+    #[serde(default)]
+    disclose: Option<String>,
+}
+
+async fn handle_issue_attestation(
+    State(svc): State<EdgeServices>,
+    Path(gtin_param): Path<String>,
+    Query(query): Query<AttestationQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let env = svc
+        .vault
+        .get_by_gtin(&gtin_param)
+        .map_err(internal_err)?
+        .ok_or_else(|| not_found_err(&gtin_param))?;
+
+    let ctx = EvaluationContext {
+        target_countries: vec![query.country.to_uppercase()],
+        evaluation_date: query.date,
+    };
+    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let disclose_list: Option<Vec<String>> = query.disclose.map(|raw| {
+        raw.split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let token = svc
+        .attestation_issuer
+        .issue_public_attestation(&env, &decision, disclose_list.as_deref())
+        .map_err(internal_err)?;
+
+    Ok(Json(json!({
+        "backend": svc.attestation_issuer.backend_id(),
+        "issuer_did": svc.attestation_issuer.issuer_did(),
+        "gtin": gtin_param,
+        "overall": decision.overall,
+        "sd_jwt": token
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct VerifyAttestationRequest {
+    token: String,
+}
+
+async fn handle_verify_attestation(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<VerifyAttestationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let verified = svc
+        .attestation_verifier
+        .verify_attestation(&req.token)
+        .map_err(bad_request_err)?;
+    Ok(Json(serde_json::to_value(verified).map_err(internal_err)?))
+}
+
+#[derive(Debug, Deserialize)]
 struct PpwrAssessRequest {
     carton_id: String,
     carton_inner_mm: Option<DimensionsMm>,
@@ -504,6 +581,7 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
+    use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
     use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
     use cradipa_policy::RegorusPolicyEngine;
     use cradipa_ppwr::LocalPpwrAdapter;
@@ -517,6 +595,12 @@ mod tests {
         let packaging: Arc<dyn PackagingCompliancePort> = Arc::new(LocalPpwrAdapter);
         let carrier: Arc<dyn DataCarrierEncoder> = Arc::new(QrDataCarrierAdapter);
         let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
+        let crypto_engine = SdJwtAttestationEngine::new(Ed25519IssuerKey::from_seed(
+            [42u8; 32],
+            Some("did:web:test-shop.eu".to_string()),
+        ));
+        let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
+        let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
         let mcp = Arc::new(McpRouter::new(
             Arc::clone(&policy),
             Arc::clone(&packaging),
@@ -529,6 +613,8 @@ mod tests {
             packaging,
             carrier,
             registry,
+            attestation_issuer,
+            attestation_verifier,
             mcp,
             resolver_base_url: "https://id.cradipa.eu".to_string(),
         })
@@ -619,5 +705,58 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
             .await
             .unwrap();
         assert_eq!(mcp_resp.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_sd_jwt_selective_disclosure_issue_and_verify() {
+        let app = test_app();
+        let csv_payload = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_name;eu_responsible_country;cra_category;ce_marked;contains_battery;battery_type;user_replaceable_art11;packaging_material;packaging_mass_grams;dim_l_mm;dim_w_mm;dim_h_mm
+4023125030574;AVM FRITZ!Box 7690;20003057;distributor;AVM GmbH;DE;;;important_class_1;true;false;;;PAP 20;210;295;240;85
+";
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/import/csv")
+                    .body(Body::from(csv_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let att_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/public/attestation/4023125030574?country=DE&disclose=ce_marked,manufacturer_name")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_resp.status(), StatusCode::OK);
+        let att_bytes = axum::body::to_bytes(att_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let att_json: Value = serde_json::from_slice(&att_bytes).unwrap();
+        let sd_jwt = att_json["sd_jwt"].as_str().unwrap().to_string();
+
+        let verify_resp = app
+            .oneshot(
+                Request::post("/api/v1/verify/attestation")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "token": sd_jwt }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(verify_resp.status(), StatusCode::OK);
+        let verify_bytes = axum::body::to_bytes(verify_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let verified: cradipa_ports::VerifiedAttestation =
+            serde_json::from_slice(&verify_bytes).unwrap();
+        assert!(verified.valid);
+        assert_eq!(verified.disclosed_claims.len(), 2);
+        assert!(verified.hidden_claim_count >= 10);
     }
 }

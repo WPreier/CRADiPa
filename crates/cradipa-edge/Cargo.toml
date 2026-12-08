@@ -14,6 +14,7 @@ sqlite = ["cradipa-vault/sqlite"]
 [dependencies]
 axum = { workspace = true }
 cradipa-connectors = { path = "../cradipa-connectors" }
+cradipa-crypto = { path = "../cradipa-crypto" }
 cradipa-dpp = { path = "../cradipa-dpp" }
 cradipa-mcp = { path = "../cradipa-mcp" }
 cradipa-policy = { path = "../cradipa-policy" }

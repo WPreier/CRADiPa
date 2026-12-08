@@ -11,11 +11,12 @@ members = [
     "crates/cradipa-mcp",
     "crates/cradipa-vault",
     "crates/cradipa-connectors",
+    "crates/cradipa-crypto",
     "crates/cradipa-edge",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/WPreier/CRADiPa"
@@ -23,7 +24,9 @@ authors = ["Wolfgang Preier & Antigravity (AI Co-Author) <cradipa@users.noreply.
 
 [workspace.dependencies]
 axum = "0.8"
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
 csv = "1.4"
+ed25519-dalek = { version = "2.2", default-features = false, features = ["fast", "zeroize"] }
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 regorus = { version = "0.15", default-features = false, features = ["arc", "regex", "semver", "base64", "hex"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
