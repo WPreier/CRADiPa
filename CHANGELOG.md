@@ -9,6 +9,14 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.5.0] - 2026-12-08
+
+### Hinzugefügt
+- **`crates/cradipa-federation` (WP 2.2 / ADR-0011):** Föderiertes GTIN Compliance Commons hinter dem unabhängigen Port `FederationSyncPort`:
+  - Content-Addressed `SignedGtinCard` (SHA-256 Integritätsprüfung), Trust-Tier-Rangfolge (`Tier 1 > 2 > 3 > 0`), konfigurierbares Community-Quorum, Dispute-Flagging, optionale SD-JWT-Importverifikation und Axum HTTP-Sync-Router (`/federation/v1/...`).
+- **Vollständiges Software- & Technik-Handbuch (`docs/handbook/`):**
+  - `00-index.md`, `01-einfuehrung-und-gesetze-einfach-erklaert.md` (mit Rechenbeispielen), `02-technologien-einfach-erklaert.md` (Schulklassen-Analogien & End-to-End-Sequenzdiagramm), `03-software-module-und-api-referenz.md` (alle 13 Crates, APIs, Umgebungsvariablen, Austauschbarkeits-Nachweis) und `04-glossar-a-bis-z.md`.
+
 ## [0.4.0] - 2026-12-08
 
 ### Hinzugefügt

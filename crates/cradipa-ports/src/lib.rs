@@ -454,6 +454,77 @@ pub trait AttestationVerifier: Send + Sync {
     fn verify_attestation(&self, token: &str) -> Result<VerifiedAttestation, PortError>;
 }
 
+/// Inhaltsadressierte, signierte Produkt-Compliance-Card im föderierten GTIN Commons (ADR-0004).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SignedGtinCard {
+    /// Deterministischer SHA-256-Hash über den kanonischen Karteninhalt (Content-Addressing).
+    pub card_sha256: String,
+    /// Produkt-GTIN.
+    pub gtin: String,
+    /// Kennung der ausstellenden Föderations-Node (z. B. `node-at-1.cradipa.eu`).
+    pub origin_node_id: String,
+    /// DID / Identität des Ausstellers.
+    pub issuer_did: String,
+    /// Zeitstempel (RFC 3339 / UTC).
+    pub published_at_utc: String,
+    /// Öffentlicher Produkt-Compliance-Envelope (ohne Shop-Interna).
+    pub envelope: ComplianceEnvelope,
+    /// Optionales signiertes SD-JWT-Attestat zur unabhängigen Verifikation.
+    pub sd_jwt_attestation: Option<String>,
+    /// Gemeldete Widersprüche / Dispute-Hinweise.
+    #[serde(default)]
+    pub dispute_reasons: Vec<String>,
+}
+
+/// Ergebnis der Vertrauens- und Quorum-Auflösung für eine GTIN über mehrere Nodes hinweg.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommonsResolution {
+    /// Angefragte GTIN.
+    pub gtin: String,
+    /// Beste ausgewählte Card gemäß Trust-Tier-Priorität (`Tier 1 > Tier 2 > Tier 3 > Tier 0`).
+    pub recommended_card: Option<SignedGtinCard>,
+    /// Anzahl unabhängiger Nodes, die Daten zu dieser GTIN beigetragen haben.
+    pub distinct_node_count: usize,
+    /// Ist das Community-Quorum (für Tier 3) bzw. eine direkte Signatur (Tier 1/2) erfüllt?
+    pub quorum_met: bool,
+    /// Alle bekannten Cards zu dieser GTIN (vollständige Transparenz).
+    pub all_cards: Vec<SignedGtinCard>,
+}
+
+/// Austauschbares Sync-Bündel für die Node-zu-Node-Replikation ohne Blockchain-Overhead.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FederationSyncBundle {
+    /// Quell-Node des Sync-Bündels.
+    pub source_node_id: String,
+    /// Exportierte inhaltsadressierte Cards.
+    pub cards: Vec<SignedGtinCard>,
+}
+
+/// Austauschbarer Föderations-Port (In-Memory, HTTP-Sync, künftig PostgreSQL oder EDC/Tractus-X-Bridge).
+pub trait FederationSyncPort: Send + Sync {
+    /// Kennung dieser Föderations-Node.
+    fn node_id(&self) -> &str;
+
+    /// Veröffentlicht eine inhaltsadressierte Card lokal (idempotent über `card_sha256`).
+    fn publish_card(&self, card: SignedGtinCard) -> Result<bool, PortError>;
+
+    /// Löst alle bekannten Cards zu einer GTIN unter Berücksichtigung von Trust-Tiers & Quorum auf.
+    fn resolve_gtin(
+        &self,
+        gtin: &str,
+        community_quorum: usize,
+    ) -> Result<CommonsResolution, PortError>;
+
+    /// Markiert eine bestehende Card über ihren Content-Hash als strittig (`Dispute`).
+    fn flag_dispute(&self, card_sha256: &str, reason: String) -> Result<bool, PortError>;
+
+    /// Exportiert alle öffentlichen Cards als Sync-Bündel für andere Föderations-Nodes.
+    fn export_sync_bundle(&self) -> Result<FederationSyncBundle, PortError>;
+
+    /// Importiert ein Sync-Bündel einer Partner-Node (dedupliziert über `card_sha256`).
+    fn import_sync_bundle(&self, bundle: FederationSyncBundle) -> Result<usize, PortError>;
+}
+
 /// Generischer interner Proxy-Port für austauschbare externe Dienste
 /// (z. B. EPREL, EU Safety Gate, ENISA-SRP-Bridge, EDC/Tractus-X oder optionale KI-Wissens-Node).
 pub trait ExternalProxyPort: Send + Sync {
