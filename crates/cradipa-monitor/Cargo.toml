@@ -1,0 +1,20 @@
+[package]
+name = "cradipa-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Lokales CRA-Schwachstellen- (CSAF 2.0 / OpenVEX / KEV) & EU-Safety-Gate-Monitoring inkl. ENISA-SRP-Fristen-Assistent (24h/72h/14d)"
+
+[dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+cradipa-vault = { path = "../cradipa-vault" }
+
+[lints]
+workspace = true

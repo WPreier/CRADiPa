@@ -70,13 +70,14 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 - **Rust:** Moderne, kompilierte Systemprogrammiersprache mit garantierter Speichersicherheit ohne Garbage Collector. Verhindert ganze Klassen von Sicherheitslücken und kompiliert zu einzelnen Binaries sowie WebAssembly (WASM).
 
 ## S – Z
+- **Safety Gate (EU Safety Gate / ehem. RAPEX):** Offizielles europäisches Schnellwarnsystem für gefährliche Non-Food-Produkte (z. B. überhitzende Netzteile, fehlerhafte Akkus, fehlende GPSR-Sicherheit). Wird in CRADiPa über `SafetyGateFeedAdapter` lokal mit dem Sortiment abgeglichen.
 - **SBOM (Software Bill of Materials):** Maschinenlesbare Stückliste aller Software-Komponenten und Abhängigkeiten eines digitalen Produkts (CycloneDX ≥ 1.6 oder SPDX ≥ 3.0.1).
 - **SD-JWT (Selective Disclosure JSON Web Token, RFC 9901):** Standard für digital signierte Nachweise, aus denen der Inhaber einzelne Felder selektiv offenlegen und andere geheim halten kann, ohne die Signatur zu brechen.
 - **Shadow DOM:** Browser-Standard zur vollständigen Kapselung von HTML und CSS eines Web Components (`<cradipa-passport>`), damit keine Stil-Konflikte mit dem Webshop entstehen.
 - **SIOC (Ships In Own Container):** Direktversand eines Produkts im Original-Herstellerkarton ohne zusätzlichen Umverpackungskarton (0 % Umverpackungs-Leervolumen nach PPWR Art. 24).
 - **SP1 / Noir:** Moderne Open-Source-Frameworks für **Zero-Knowledge Proofs** (Stufe 2 in CRADiPa). `SP1` ist eine in Rust geschriebene **zkVM** (Zero-Knowledge Virtual Machine), die regulären Rust-Code kryptografisch beweisbar ausführt.
 - **SQLite (WAL-Modus):** Eingebettete relationale Datenbank in einer einzigen Datei ohne separaten Datenbank-Server. *WAL (Write-Ahead Logging)* ermöglicht schnelles, gleichzeitiges Lesen und Schreiben.
-- **TRL (Technology Readiness Level):** Europäische Skala von TRL 1 (Grundprinzip) bis TRL 9 (Serienbetrieb), zentral für F&E-Förderanträge (FFG, ZIM, Horizon Europe). CRADiPa steht mit `v0.5.0` bereits auf **TRL 4** (im Labor/CI validierter, voll funktionaler Prototyp mit realen Marktdaten).
+- **TRL (Technology Readiness Level):** Europäische Skala von TRL 1 (Grundprinzip) bis TRL 9 (Serienbetrieb), zentral für F&E-Förderanträge (FFG, ZIM, Horizon Europe). CRADiPa steht mit `v0.6.0` bereits auf **TRL 4** (im Labor/CI validierter, voll funktionaler Prototyp mit realen Marktdaten, Krypto-Attestaten, Föderation und lokalem CRA-/Safety-Gate-Monitoring).
 - **VEX (Vulnerability Exploitability Exchange):** Maschinenlesbare Ergänzung zur SBOM, die Falschalarme vermeidet, indem sie angibt, ob eine bekannte CVE ein bestimmtes Produkt tatsächlich betrifft.
 - **WASM (WebAssembly):** Kompaktes, sicheres Binärformat, das aus Rust kompiliert wird und direkt im Webbrowser läuft.
 - **WCAG 2.1 AA:** Internationaler Standard für digitale Barrierefreiheit (Grundlage des BFSG / European Accessibility Act).

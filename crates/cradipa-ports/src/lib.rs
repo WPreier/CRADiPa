@@ -525,6 +525,133 @@ pub trait FederationSyncPort: Send + Sync {
     fn import_sync_bundle(&self, bundle: FederationSyncBundle) -> Result<usize, PortError>;
 }
 
+/// Art einer eingehenden Sicherheits- oder Produktrückruf-Meldung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlertKind {
+    /// Aktiv ausgenutzte Schwachstelle (KEV – löst CRA Art. 14 24h-Frist aus!).
+    ActivelyExploitedVulnerability,
+    /// Bekannte, noch nicht aktiv ausgenutzte Schwachstelle (CVE).
+    KnownVulnerability,
+    /// Physischer Produktrückruf / Warnung (EU Safety Gate / GPSR).
+    ProductSafetyRecall,
+}
+
+/// Normalisierte Sicherheits- oder Rückrufmeldung über alle Feed-Quellen hinweg
+/// (CSAF 2.0/2.1, OpenVEX, CISA/ENISA KEV, EU Safety Gate).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecurityOrSafetyAlert {
+    /// Eindeutige Kennung (z. B. `CVE-2026-41234` oder `A12/01420/26`).
+    pub alert_id: String,
+    /// Quellsystem (`csaf-2.0`, `openvex-0.2`, `enisa-kev`, `eu-safety-gate`).
+    pub source: String,
+    /// Klassifizierung der Meldung.
+    pub kind: AlertKind,
+    /// Direkt betroffene GTINs.
+    #[serde(default)]
+    pub affected_gtins: Vec<String>,
+    /// Betroffene Hersteller-Artikelnummern (MPNs).
+    #[serde(default)]
+    pub affected_mpns: Vec<String>,
+    /// VEX-Status (`affected`, `not_affected`, `fixed`, `under_investigation`).
+    pub vex_status: String,
+    /// Veröffentlichungszeitpunkt (RFC 3339 / UTC).
+    pub published_at_utc: String,
+    /// Kurzbeschreibung des Risikos.
+    pub summary: String,
+    /// Optionaler Link zum offiziellen Advisory / Rückruf.
+    pub advisory_uri: Option<String>,
+}
+
+/// Treffer beim lokalen Abgleich eines Shop-Produkts gegen einen Advisory-/Rückruf-Feed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitoringMatch {
+    /// Betroffene Produkt-GTIN aus dem lokalen Vault.
+    pub gtin: String,
+    /// Produktname.
+    pub product_name: String,
+    /// Rechtliche Rolle des Webshops für dieses Produkt.
+    pub shop_role: String,
+    /// Zugrundeliegende Meldung.
+    pub alert: SecurityOrSafetyAlert,
+    /// Ist eine aktive Meldung über die ENISA Single Reporting Platform (24h/72h) erforderlich?
+    pub enisa_srp_required: bool,
+    /// Konkrete rollenbasierte Handlungsanweisung für den Shopbetreiber.
+    pub recommended_action: String,
+}
+
+/// Meldestufe gemäß CRA Art. 14 (ENISA Single Reporting Platform).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnisaReportStage {
+    /// Frühwarnung binnen 24 Stunden ab Kenntniserlangung.
+    EarlyWarning24h,
+    /// Schwachstellen-/Vorfallmeldung binnen 72 Stunden.
+    Notification72h,
+    /// Abschlussbericht binnen 14 Tagen (Schwachstelle) bzw. 1 Monat (Vorfall).
+    FinalReport14d,
+}
+
+/// Strukturierter Export-Entwurf für die ENISA Single Reporting Platform (CRA Art. 14).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnisaSrpReportDraft {
+    /// Meldestufe.
+    pub stage: EnisaReportStage,
+    /// Zeitpunkt der Kenntniserlangung (UTC, RFC 3339).
+    pub detected_at_utc: String,
+    /// Gesetzliche Frist Frühwarnung (+24h UTC).
+    pub deadline_early_warning_24h_utc: String,
+    /// Gesetzliche Frist Meldung (+72h UTC).
+    pub deadline_notification_72h_utc: String,
+    /// Gesetzliche Frist Abschlussbericht (+14 Tage UTC).
+    pub deadline_final_14d_utc: String,
+    /// Betroffene GTIN.
+    pub product_gtin: String,
+    /// Produktname.
+    pub product_name: String,
+    /// Optionale MPN.
+    pub mpn: Option<String>,
+    /// Meldepflichtiges Unternehmen.
+    pub reporting_entity_name: String,
+    /// Sitzland des meldenden Unternehmens (ISO-2).
+    pub reporting_entity_country: String,
+    /// CVE- oder Vorfallskennung.
+    pub vulnerability_id: String,
+    /// Aktiv ausgenutzt?
+    pub actively_exploited: bool,
+    /// Betroffene EU-Mitgliedstaaten (ISO-2).
+    pub affected_member_states: Vec<String>,
+    /// Sachverhalts-Zusammenfassung.
+    pub summary: String,
+}
+
+/// Austauschbarer Port für externe/lokale Schwachstellen- & Rückruf-Feeds
+/// (CSAF 2.0/2.1, OpenVEX, OSV.dev-Proxy, CISA/ENISA KEV, EU Safety Gate).
+pub trait AdvisoryFeedSource: Send + Sync {
+    /// Eindeutige Kennung des Feed-Adapters.
+    fn feed_id(&self) -> &str;
+
+    /// Liefert normalisierte Sicherheits- und Rückrufmeldungen.
+    fn fetch_alerts(&self) -> Result<Vec<SecurityOrSafetyAlert>, PortError>;
+}
+
+/// Austauschbarer Port zur Erzeugung behördlicher Melde-Entwürfe
+/// (ENISA SRP JSON-Export, künftig CERT-Bund / CERT.at / NCSC-NL Proxy).
+pub trait IncidentReportExporter: Send + Sync {
+    /// Kennung des Export-Adapters.
+    fn exporter_id(&self) -> &'static str;
+
+    /// Erzeugt einen fristberechneten ENISA-SRP-Entwurf (24h / 72h / 14d) nach CRA Art. 14.
+    fn build_enisa_draft(
+        &self,
+        envelope: &ComplianceEnvelope,
+        alert: &SecurityOrSafetyAlert,
+        detected_at_utc: &str,
+        stage: EnisaReportStage,
+        affected_member_states: Vec<String>,
+    ) -> Result<EnisaSrpReportDraft, PortError>;
+}
+
 /// Generischer interner Proxy-Port für austauschbare externe Dienste
 /// (z. B. EPREL, EU Safety Gate, ENISA-SRP-Bridge, EDC/Tractus-X oder optionale KI-Wissens-Node).
 pub trait ExternalProxyPort: Send + Sync {

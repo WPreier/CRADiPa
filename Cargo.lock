@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-connectors"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-cra"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-crypto"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "base64",
  "cradipa-ports",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-dpp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -177,13 +177,14 @@ dependencies = [
 
 [[package]]
 name = "cradipa-edge"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "cradipa-connectors",
  "cradipa-crypto",
  "cradipa-dpp",
  "cradipa-mcp",
+ "cradipa-monitor",
  "cradipa-policy",
  "cradipa-ports",
  "cradipa-ppwr",
@@ -198,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-federation"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "axum",
  "cradipa-crypto",
@@ -214,7 +215,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-mcp"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-dpp",
  "cradipa-policy",
@@ -226,8 +227,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cradipa-monitor"
+version = "0.6.0"
+dependencies = [
+ "cradipa-ports",
+ "cradipa-schema",
+ "cradipa-vault",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cradipa-policy"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -238,7 +250,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-ports"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-schema",
  "serde",
@@ -248,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-ppwr"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -259,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-schema"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -268,7 +280,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-vault"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -1201,7 +1213,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.5.0"
+version = "0.6.0"
 
 [[package]]
 name = "zeroize"

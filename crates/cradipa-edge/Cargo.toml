@@ -17,6 +17,7 @@ cradipa-connectors = { path = "../cradipa-connectors" }
 cradipa-crypto = { path = "../cradipa-crypto" }
 cradipa-dpp = { path = "../cradipa-dpp" }
 cradipa-mcp = { path = "../cradipa-mcp" }
+cradipa-monitor = { path = "../cradipa-monitor" }
 cradipa-policy = { path = "../cradipa-policy" }
 cradipa-ports = { path = "../cradipa-ports" }
 cradipa-ppwr = { path = "../cradipa-ppwr" }

@@ -27,11 +27,13 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use cradipa_connectors::CsvCatalogAdapter;
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
+use cradipa_monitor::scan_vault_against_feeds;
 use cradipa_ports::{
-    AttestationPort, AttestationVerifier, CarrierFormat, CatalogSource, ComplianceVault,
-    DataCarrierEncoder, DppRegistryPort, EprShipmentRecord, EvaluationContext,
-    PackagingCompliancePort, PolicyEvaluator, PublicCraSummary, PublicDppSummary,
-    PublicGpsrSummary, PublicPassportDto, PublicPpwrSummary,
+    AdvisoryFeedSource, AlertKind, AttestationPort, AttestationVerifier, CarrierFormat,
+    CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort, EnisaReportStage,
+    EprShipmentRecord, EvaluationContext, IncidentReportExporter, PackagingCompliancePort,
+    PolicyEvaluator, PublicCraSummary, PublicDppSummary, PublicGpsrSummary, PublicPassportDto,
+    PublicPpwrSummary, SecurityOrSafetyAlert,
 };
 use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
 use serde::{Deserialize, Serialize};
@@ -56,6 +58,10 @@ pub struct EdgeServices {
     pub attestation_issuer: Arc<dyn AttestationPort>,
     /// Austauschbarer Attestierungs-Verifier.
     pub attestation_verifier: Arc<dyn AttestationVerifier>,
+    /// Austauschbare Schwachstellen- & Rückruf-Feeds (CSAF, OpenVEX, KEV, EU Safety Gate).
+    pub advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>>,
+    /// Austauschbarer Behörden-Melde-Exporter (ENISA SRP 24h/72h/14d).
+    pub incident_exporter: Arc<dyn IncidentReportExporter>,
     /// Interner MCP-Router über dieselben Ports.
     pub mcp: Arc<McpRouter>,
     /// Basis-URL für GS1 Digital Links (z. B. `https://id.cradipa.eu` oder `http://localhost:8787`).
@@ -84,6 +90,11 @@ pub fn build_router(services: EdgeServices) -> Router {
             "/api/v1/verify/attestation",
             post(handle_verify_attestation),
         )
+        .route("/api/v1/monitoring/scan", get(handle_monitoring_scan))
+        .route(
+            "/api/v1/monitoring/enisa-draft",
+            post(handle_build_enisa_draft),
+        )
         .route("/api/v1/ppwr/assess", post(handle_assess_ppwr))
         .route("/api/v1/epr/record", post(handle_record_epr))
         .route("/api/v1/epr/summary", get(handle_epr_summary))
@@ -101,7 +112,9 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
         "adapters": {
             "vault": svc.vault.backend_id(),
             "policy": svc.policy.engine_id(),
-            "attestation": svc.attestation_issuer.backend_id()
+            "attestation": svc.attestation_issuer.backend_id(),
+            "incident_exporter": svc.incident_exporter.exporter_id(),
+            "monitoring_feeds_count": svc.advisory_feeds.len()
         }
     }))
 }
@@ -430,6 +443,76 @@ async fn handle_verify_attestation(
     Ok(Json(serde_json::to_value(verified).map_err(internal_err)?))
 }
 
+async fn handle_monitoring_scan(
+    State(svc): State<EdgeServices>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let matches =
+        scan_vault_against_feeds(svc.vault.as_ref(), &svc.advisory_feeds).map_err(internal_err)?;
+    Ok(Json(json!({
+        "feeds_scanned": svc.advisory_feeds.len(),
+        "match_count": matches.len(),
+        "matches": matches
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct EnisaDraftRequest {
+    gtin: String,
+    vulnerability_id: String,
+    detected_at_utc: String,
+    #[serde(default = "default_enisa_stage")]
+    stage: EnisaReportStage,
+    #[serde(default)]
+    actively_exploited: bool,
+    #[serde(default)]
+    affected_member_states: Vec<String>,
+    summary: String,
+}
+
+fn default_enisa_stage() -> EnisaReportStage {
+    EnisaReportStage::EarlyWarning24h
+}
+
+async fn handle_build_enisa_draft(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<EnisaDraftRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let env = svc
+        .vault
+        .get_by_gtin(&req.gtin)
+        .map_err(internal_err)?
+        .ok_or_else(|| not_found_err(&req.gtin))?;
+
+    let alert = SecurityOrSafetyAlert {
+        alert_id: req.vulnerability_id,
+        source: "manual-or-kev".to_string(),
+        kind: if req.actively_exploited {
+            AlertKind::ActivelyExploitedVulnerability
+        } else {
+            AlertKind::KnownVulnerability
+        },
+        affected_gtins: vec![req.gtin],
+        affected_mpns: Vec::new(),
+        vex_status: "affected".to_string(),
+        published_at_utc: req.detected_at_utc.clone(),
+        summary: req.summary,
+        advisory_uri: None,
+    };
+
+    let draft = svc
+        .incident_exporter
+        .build_enisa_draft(
+            &env,
+            &alert,
+            &req.detected_at_utc,
+            req.stage,
+            req.affected_member_states,
+        )
+        .map_err(bad_request_err)?;
+
+    Ok(Json(serde_json::to_value(draft).map_err(internal_err)?))
+}
+
 #[derive(Debug, Deserialize)]
 struct PpwrAssessRequest {
     carton_id: String,
@@ -583,6 +666,7 @@ mod tests {
     use axum::http::Request;
     use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
     use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
+    use cradipa_monitor::{EnisaSrpExporter, StaticFeedAdapter};
     use cradipa_policy::RegorusPolicyEngine;
     use cradipa_ppwr::LocalPpwrAdapter;
     use cradipa_vault::InMemoryVault;
@@ -601,6 +685,22 @@ mod tests {
         ));
         let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
         let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
+        let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> =
+            vec![Arc::new(StaticFeedAdapter::new(
+                "test-kev-feed",
+                vec![SecurityOrSafetyAlert {
+                    alert_id: "CVE-2026-76900".to_string(),
+                    source: "enisa-kev".to_string(),
+                    kind: AlertKind::ActivelyExploitedVulnerability,
+                    affected_gtins: vec!["4023125030574".to_string()],
+                    affected_mpns: Vec::new(),
+                    vex_status: "affected".to_string(),
+                    published_at_utc: "2026-12-08T22:00:00Z".to_string(),
+                    summary: "Test-KEV für Router-Monitoring".to_string(),
+                    advisory_uri: None,
+                }],
+            ))];
+        let incident_exporter: Arc<dyn IncidentReportExporter> = Arc::new(EnisaSrpExporter);
         let mcp = Arc::new(McpRouter::new(
             Arc::clone(&policy),
             Arc::clone(&packaging),
@@ -615,6 +715,8 @@ mod tests {
             registry,
             attestation_issuer,
             attestation_verifier,
+            advisory_feeds,
+            incident_exporter,
             mcp,
             resolver_base_url: "https://id.cradipa.eu".to_string(),
         })
@@ -758,5 +860,67 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
         assert!(verified.valid);
         assert_eq!(verified.disclosed_claims.len(), 2);
         assert!(verified.hidden_claim_count >= 10);
+    }
+
+    #[tokio::test]
+    async fn end_to_end_monitoring_scan_and_enisa_srp_draft() {
+        let app = test_app();
+        let csv_payload = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_name;eu_responsible_country;cra_category;ce_marked;contains_battery;battery_type;user_replaceable_art11;packaging_material;packaging_mass_grams;dim_l_mm;dim_w_mm;dim_h_mm
+4023125030574;AVM FRITZ!Box 7690;20003057;manufacturer_own_brand;AVM GmbH;DE;;;important_class_1;true;false;;;PAP 20;210;295;240;85
+";
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/import/csv")
+                    .body(Body::from(csv_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let scan_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/monitoring/scan")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(scan_resp.status(), StatusCode::OK);
+        let scan_bytes = axum::body::to_bytes(scan_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let scan_json: Value = serde_json::from_slice(&scan_bytes).unwrap();
+        assert_eq!(scan_json["match_count"], json!(1));
+        assert_eq!(scan_json["matches"][0]["enisa_srp_required"], json!(true));
+
+        let draft_req = json!({
+            "gtin": "4023125030574",
+            "vulnerability_id": "CVE-2026-76900",
+            "detected_at_utc": "2026-12-08T23:00:00Z",
+            "actively_exploited": true,
+            "affected_member_states": ["AT", "DE"],
+            "summary": "Aktiv ausgenutzte Schwachstelle im Router-Test"
+        });
+        let draft_resp = app
+            .oneshot(
+                Request::post("/api/v1/monitoring/enisa-draft")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(draft_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(draft_resp.status(), StatusCode::OK);
+        let draft_bytes = axum::body::to_bytes(draft_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let draft_json: Value = serde_json::from_slice(&draft_bytes).unwrap();
+        assert_eq!(
+            draft_json["deadline_early_warning_24h_utc"],
+            json!("2026-12-09T23:00:00Z")
+        );
     }
 }

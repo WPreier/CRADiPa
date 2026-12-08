@@ -9,6 +9,17 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.6.0] - 2026-12-08
+
+### Hinzugefügt
+- **`crates/cradipa-ports` (ADR-0012):** Neue austauschbare Monitoring- & Melde-Ports (`AdvisoryFeedSource`, `IncidentReportExporter`) sowie standardisierte DTOs (`AlertKind`, `SecurityOrSafetyAlert`, `MonitoringMatch`, `EnisaReportStage`, `EnisaSrpReportDraft`).
+- **`crates/cradipa-monitor` (WP 2.4 / Issue #13):** Lokales, datensparsames CRA- & EU-Safety-Gate-Monitoring ohne Katalog-Abfluss an Dritte:
+  - `CsafFeedAdapter` (OASIS CSAF 2.0/2.1 Parser inkl. KEV-/Aktiv-Ausnutzungs-Erkennung), `SafetyGateFeedAdapter` (EU-Safety-Gate-Rückrufe nach GTIN/MPN/Hersteller) und `StaticFeedAdapter`.
+  - `scan_vault_against_feeds`: Lokaler Abgleich gegen alle Produkte im `ComplianceVault`, automatische Falschalarm-Unterdrückung über OpenVEX (`not_affected`/`fixed`) und rollenabhängige Handlungsempfehlungen (Händler vs. Einführer/Quasi-Hersteller).
+  - `EnisaSrpExporter`: Exakte Berechnung der gesetzlichen CRA-Art.-14-Meldefristen (**24 Stunden** Frühwarnung, **72 Stunden** Schwachstellenmeldung, **14 Tage** Abschlussbericht in UTC inkl. Jahreswechsel-/Schaltjahr-Arithmetik) für die ENISA Single Reporting Platform (SRP).
+- **`crates/cradipa-edge`:** Neue Endpunkte `GET /api/v1/monitoring/scan` (lokaler Scan gegen alle injizierten `AdvisoryFeedSource`-Feeds) und `POST /api/v1/monitoring/enisa-draft` (Erstellung strukturierter ENISA-SRP-Entwürfe über `IncidentReportExporter`) inkl. erweitertem End-to-End-Integrationstest.
+- **Handbuch-Update (`docs/handbook/`):** Alle 5 Handbuch-Kapitel auf `v0.6.0` (14 Crates, 32 lokale / 33 CI-Tests) inkl. Schulklassen-Erklärung zu CSAF/VEX/EU-Safety-Gate-Monitoring & ENISA-SRP-Fristen erweitert.
+
 ## [0.5.0] - 2026-12-08
 
 ### Hinzugefügt

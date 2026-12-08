@@ -5,21 +5,21 @@ Lizenz: Apache License, Version 2.0 (siehe LICENSE)
 Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 -->
 
-# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.5.0`)
+# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.6.0`)
 
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
-Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (13 Rust-Crates, Rego-Regelpaket, JSON-Schema, Test-Fixtures und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
+Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (14 Rust-Crates, Rego-Regelpaket, JSON-Schema, Test-Fixtures und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
 
 ---
 
-## 1. Gesamtüberblick über alle 13 Rust-Crates & Web-Module
+## 1. Gesamtüberblick über alle 14 Rust-Crates & Web-Module
 
 | # | Modul / Pfad | Verantwortung (Single Responsibility) | Implementierter Port / Vertrag | Austauschbar durch |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | `xtask/` | Kompilierter Rust Build-, Lizenz- (`Apache-2.0` + Co-Autoren), Format-, Clippy- & Test-Runner (`cargo xtask check`). Ersetzt fragiles Shell-/Python-Scripting. | CLI (`check`, `license-check`, `fmt`, `test`) | Beliebige CI-/Build-Pipeline |
 | **2** | `crates/cradipa-schema/` | Normatives Rust-Datenmodell für `CRADiPa Compliance Envelope (CCE v0.1)`, GS1 GTIN-8/12/13/14 Prüfziffern-Validierung (`gtin::validate_gtin`), GS1 Digital Link URI-Generator (`build_gs1_digital_link`), `DimensionsMm`. | Normatives Schema `schemas/cce-v0.1.schema.json` | Versionierte Schema-Migration (`v0.1` -> `v1.0`) |
-| **3** | `crates/cradipa-ports/` | **Herz der Entkopplung (ADR-0008):** Reine Trait-Verträge & DTOs ohne jede Fremd-Bibliothek (`ComplianceVault`, `PolicyEvaluator`, `SbomParser`, `VexEvaluator`, `DataCarrierEncoder`, `DppRegistryPort`, `PackagingCompliancePort`, `EprExporter`, `CatalogSource`, `AttestationPort`, `AttestationVerifier`, `FederationSyncPort`, `ExternalProxyPort`). | Alle Systemgrenzen | Stabile Vertrags-Schicht |
+| **3** | `crates/cradipa-ports/` | **Herz der Entkopplung (ADR-0008..0012):** Reine Trait-Verträge & DTOs ohne jede Fremd-Bibliothek (`ComplianceVault`, `PolicyEvaluator`, `SbomParser`, `VexEvaluator`, `DataCarrierEncoder`, `DppRegistryPort`, `PackagingCompliancePort`, `EprExporter`, `CatalogSource`, `AttestationPort`, `AttestationVerifier`, `FederationSyncPort`, `AdvisoryFeedSource`, `IncidentReportExporter`, `ExternalProxyPort`). | Alle Systemgrenzen | Stabile Vertrags-Schicht |
 | **4** | `crates/cradipa-vault/` | Entkoppelte Datenbank-/Speicher-Adapter hinter `ComplianceVault` (ADR-0009): **`SqliteVault`** (Feature `sqlite`, WAL-Modus, Migration `v1`), **`JsonFileVault`** (pure Rust, atomar), **`InMemoryVault`**. | `ComplianceVault` (Vertrags-Testsuite `run_vault_contract_suite`) | PostgreSQL, SQLCipher, S3, Remote-DB-Proxy |
 | **5** | `crates/cradipa-connectors/` | Datenimport aus Webshops & Warenwirtschaften: **`CsvCatalogAdapter`** (automatische `;`/`,`-Erkennung für Excel / JTL-Ameise) & **`JsonCatalogAdapter`**. | `CatalogSource` | JTL-Wawi REST/SQL, Shopify GraphQL, Shopware 6 App, WooCommerce REST |
 | **6** | `crates/cradipa-cra/` | **CRA (EU 2024/2847):** `CycloneDxParser` (CycloneDX ≥ 1.6 & BSI TR-03183-2 Prüfung + lokales deterministisches SHA-256 SBOM-Commitment) & `OpenVexEvaluator` (OpenVEX 0.2). | `SbomParser`, `VexEvaluator` | SPDX-3.0.1-Parser, CSAF-2.0/2.1-Proxy, Trivy/Syft-Wrapper |
@@ -27,9 +27,10 @@ Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPre
 | **8** | `crates/cradipa-ppwr/` | **PPWR (EU 2025/40):** Art.-24-Leervolumen-Rechner (Füllmaterial zählt als Leervolumen; Grenze ≤ 50 %), Karton-/Versandtaschen-Optimierer (`recommend_carton`), `EprLedger` (Zielland × Materialcode). | `PackagingCompliancePort` | Externe 3D-Bin-Packing-Engine oder WMS-Proxy |
 | **9** | `crates/cradipa-policy/` | Deklarative EU-Gesetzes-Auswertung via **`regorus 0.15`** (reines Rust OPA/Rego mit minimalen `no_std`/WASM-Features). Lädt `policies/eu-core.rego` oder beliebige externe `.rego`-Dateien. | `PolicyEvaluator` | Externer OPA-Server, andere Regel-Engine |
 | **10** | `crates/cradipa-crypto/` | **Stufe-1 Privacy & Kryptografie (ADR-0010):** `Ed25519IssuerKey` (`ed25519-dalek` + `zeroize`), `SdJwtAttestationEngine` & `SdJwtVerifier` (**RFC 9901 SD-JWT VC**), schlüssellose selektive Offenlegung (`present_sd_jwt`), SHA-256 Merkle-Commitments & Inclusion-Proofs (`merkle.rs`). | `AttestationPort`, `AttestationVerifier` | `BBS+`, `eIDAS 2.0 / EUBW QESeal`, HSM/KMS-Proxy, Stufe-2 `SP1`/`Noir` zkVM |
-| **11** | `crates/cradipa-federation/` | **Föderiertes GTIN Compliance Commons (ADR-0004):** `InMemoryCommonsNode` mit Content-Addressing (`card_sha256`), Trust-Tier-Vorrang (`Tier 1 > 2 > 3 > 0`), Community-Quorum, Dispute-Flagging & Axum HTTP-Sync-Router. | `FederationSyncPort` | PostgreSQL-Commons-Node, EDC/Tractus-X-Bridge |
-| **12** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
-| **13** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT-Ausgabe/-Verifikation, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Container, Windows-Dienst |
+| **11** | `crates/cradipa-federation/` | **Föderiertes GTIN Compliance Commons (ADR-0004/0011):** `InMemoryCommonsNode` mit Content-Addressing (`card_sha256`), Trust-Tier-Vorrang (`Tier 1 > 2 > 3 > 0`), Community-Quorum, Dispute-Flagging & Axum HTTP-Sync-Router. | `FederationSyncPort` | PostgreSQL-Commons-Node, EDC/Tractus-X-Bridge |
+| **12** | `crates/cradipa-monitor/` | **Aktives CRA & EU Safety Gate Monitoring (ADR-0012 / WP 2.4):** `CsafFeedAdapter` (OASIS CSAF 2.0/2.1), `SafetyGateFeedAdapter` (EU Safety Gate), `StaticFeedAdapter`, `scan_vault_against_feeds` (lokaler Abgleich + OpenVEX Falschalarm-Filter) & `EnisaSrpExporter` (exakte 24h/72h/14d UTC-Fristen nach CRA Art. 14). | `AdvisoryFeedSource`, `IncidentReportExporter` | Live-HTTP-CSAF-Aggregator, BSI/CERT.at-Proxy, ENISA-SRP-Live-API |
+| **13** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
+| **14** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT-Ausgabe/-Verifikation, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Container, Windows-Dienst |
 | **Web** | `web/passport-widget/` | `<cradipa-passport>` Vanilla-JS ES Module Web Component (Shadow DOM, Zero-Tracking, WCAG 2.1 AA / BFSG, Länderumschaltung DE/AT/FR/IT) + `demo.html`. | `GET /api/v1/public/passport/{gtin}` | Beliebiges Shop-Theme (Shopify, Shopware 6, WooCommerce, JTL, HTML) |
 
 ---
@@ -60,7 +61,7 @@ Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln**
 
 | Methode & Pfad | Zweck | Datenschutz-Ebene |
 | :--- | :--- | :--- |
-| `GET /health` | Zeigt Zustand, Version und alle aktiv injizierten Adapter (`vault`, `policy`, `attestation`). | Öffentlich / Monitoring |
+| `GET /health` | Zeigt Zustand, Version und alle aktiv injizierten Adapter (`vault`, `policy`, `attestation`, `incident_exporter`, `advisory_feeds`). | Öffentlich / Monitoring |
 | `GET /api/v1/products` | Listet alle lokal im Vault gespeicherten GTINs auf. | Intern (Lokal) |
 | `POST /api/v1/products` | Validiert & speichert ein vollständiges `ComplianceEnvelope` (JSON). | Intern (Lokal) |
 | `POST /api/v1/import/csv` | Importiert eine CSV-Datei (Komma oder Semikolon wie JTL-Ameise/Excel). | Intern (Lokal) |
@@ -70,6 +71,8 @@ Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln**
 | `POST /api/v1/verify/attestation` | Verifiziert ein SD-JWT-Attestat kryptografisch (`{ "token": "..." }`) und nennt offene vs. verborgene Claims. | Öffentlich / Prüfer |
 | `POST /api/v1/ppwr/assess` | Berechnet PPWR Art. 24 Leervolumen-Quote für Karton + Verkaufsverpackungen. | Intern / Packtisch |
 | `POST /api/v1/epr/record` & `GET /api/v1/epr/summary?period=2027` | Verbucht Verpackungsmassen je Zielland × Materialcode und aggregiert sie für LUCID/ARA/CITEO/CONAI/BDO. | Intern (Lokal) |
+| `GET /api/v1/monitoring/scan` | Vergleicht alle lokal im `ComplianceVault` gespeicherten Produkte lokal gegen alle injizierten `AdvisoryFeedSource`-Feeds (CSAF, KEV, EU Safety Gate) inkl. OpenVEX-Falschalarm-Unterdrückung. | Intern (Lokal – Zero Catalog Leakage) |
+| `POST /api/v1/monitoring/enisa-draft` | Erzeugt über `IncidentReportExporter` einen strukturierten ENISA-SRP-Meldeentwurf (CRA Art. 14) mit exakten 24h-, 72h- und 14d-UTC-Fristen. | Intern (Lokal / Melde-Assistent) |
 | `GET /01/{gtin14}` | **GS1 Digital Link Resolver** – liefert HTML für Browser oder JSON für Scanner (`Accept: application/json`). | Öffentlich |
 | `POST /mcp` | Interner **HTTP-MCP-Proxy** (JSON-RPC 2.0) direkt auf `cradipa-mcp`. | Intern / KI-Agenten |
 
@@ -119,6 +122,17 @@ curl.exe "http://127.0.0.1:8787/api/v1/public/attestation/4023125030574?country=
 }
 ```
 Antwort: `empty_space_pct: 92.85`, `compliant_art24: false` – sofortige Warnung für den Packtisch!
+
+### Beispiel 4: Lokaler Monitoring-Scan & ENISA-SRP-Meldeentwurf (CRA Art. 14)
+```powershell
+# 1. Alle Produkte im lokalen Vault gegen CSAF-/Safety-Gate-Feeds prüfen
+curl.exe "http://127.0.0.1:8787/api/v1/monitoring/scan"
+
+# 2. Strukturierten ENISA-SRP-Entwurf (24h / 72h / 14d Fristen) für ein betroffenes Produkt erzeugen
+curl.exe -X POST "http://127.0.0.1:8787/api/v1/monitoring/enisa-draft" `
+  -H "Content-Type: application/json" `
+  -d '{"gtin":"4023125030574","alert":{"alert_id":"CVE-2026-99999","source":"csaf-vendor","kind":"actively_exploited_vulnerability","published_at_utc":"2026-12-08T08:00:00Z","affected_gtins":["4023125030574"],"affected_mpns":[],"affected_manufacturer":null,"summary":"Aktiv ausgenutzte Schwachstelle im Web-Interface","remediation_url":"https://vendor.example/advisory"},"detected_at_utc":"2026-12-08T10:00:00Z","stage":"early_warning_24h","affected_member_states":["DE","AT"]}'
+```
 
 ---
 

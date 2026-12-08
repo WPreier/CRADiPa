@@ -18,10 +18,12 @@ use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
 use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
 use cradipa_edge::{EdgeServices, build_router};
 use cradipa_mcp::McpRouter;
+use cradipa_monitor::EnisaSrpExporter;
 use cradipa_policy::RegorusPolicyEngine;
 use cradipa_ports::{
-    AttestationPort, AttestationVerifier, CatalogSource, ComplianceVault, DataCarrierEncoder,
-    DppRegistryPort, PackagingCompliancePort, PolicyEvaluator,
+    AdvisoryFeedSource, AttestationPort, AttestationVerifier, CatalogSource, ComplianceVault,
+    DataCarrierEncoder, DppRegistryPort, IncidentReportExporter, PackagingCompliancePort,
+    PolicyEvaluator,
 };
 use cradipa_ppwr::LocalPpwrAdapter;
 use cradipa_vault::{InMemoryVault, JsonFileVault};
@@ -79,6 +81,8 @@ async fn main() {
     ));
     let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
     let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
+    let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> = Vec::new();
+    let incident_exporter: Arc<dyn IncidentReportExporter> = Arc::new(EnisaSrpExporter);
     let mcp = Arc::new(McpRouter::new(
         Arc::clone(&policy),
         Arc::clone(&packaging),
@@ -93,6 +97,8 @@ async fn main() {
         registry,
         attestation_issuer,
         attestation_verifier,
+        advisory_feeds,
+        incident_exporter,
         mcp,
         resolver_base_url,
     });

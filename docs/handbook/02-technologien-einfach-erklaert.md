@@ -196,10 +196,30 @@ sequenceDiagram
 
 ---
 
+## 9a. Aktives Sicherheits- & Rückruf-Monitoring (CSAF, EU Safety Gate & ENISA SRP)
+
+### Die Schulklassen-Erklärung: „Die Wetterwarnung im eigenen Haus statt auf dem Marktplatz"
+Stell dir vor, du bist ein kleiner Elektronikhändler mit 1.500 Produkten im Lager. Jeden Tag veröffentlichen Hersteller und EU-Behörden neue Warnungen: *„Achtung, Router X hat eine aktiv ausgenutzte Sicherheitslücke (CRA)!"* oder *„Ladegerät Y kann überhitzen – sofortiger EU-Rückruf (Safety Gate)!"*
+- **Der unsichere Cloud-Weg:** Du schickst deine komplette Einkaufs- und Sortimentsliste an einen fremden Cloud-Dienst, damit er sie prüft. Jetzt kennt ein Fremder genau dein gesamtes Sortiment.
+- **Der CRADiPa-Weg (`crates/cradipa-monitor`):** CRADiPa holt die **öffentlichen** Warnlisten (*CSAF-Feeds*, *EU Safety Gate*, *KEV*) lokal auf deinen eigenen Rechner und vergleicht sie **hinter verschlossenen Türen** mit deinem lokalen `ComplianceVault`. Kein Außenstehender erfährt jemals, welche Artikel du verkaufst!
+- **Kein Falschalarm-Stress dank OpenVEX:** Wenn ein Hersteller bereits ein maschinenlesbares *OpenVEX*-Dokument liefert (*„Diese Sicherheitslücke ist in dieser Firmware-Version gar nicht ausnutzbar (`not_affected`) oder bereits behoben (`fixed`)"*), filtert CRADiPa den Fehlalarm automatisch heraus.
+- **Die 24h / 72h / 14d-Uhr der ENISA (CRA Art. 14):** Wird eine aktiv ausgenutzte Lücke bei einer Eigenmarke oder einem importierten Produkt gemeldet, tickt seit dem **11.09.2026** eine strenge gesetzliche Frist gegenüber der EU-Cybersicherheitsbehörde **ENISA** (*Single Reporting Platform, SRP*):
+  1. **24 Stunden:** Frühwarnung (*Early Warning*)
+  2. **72 Stunden:** Detaillierte Schwachstellenmeldung (*Vulnerability Notification*)
+  3. **14 Tage:** Abschlussbericht (*Final Report*)
+
+  `cradipa-monitor` berechnet alle drei UTC-Fristen automatisch (inkl. Monats-, Schaltjahr- und Jahreswechsel) und erzeugt einen strukturierten **ENISA-SRP-Entwurf**, den der Händler nur noch prüfen und absenden muss.
+
+### Technische Details & Austauschbarkeit (`ADR-0012`)
+- **Austauschbare Feed-Adapter (`AdvisoryFeedSource`):** `CsafFeedAdapter` (OASIS CSAF 2.0/2.1), `SafetyGateFeedAdapter` (EU Safety Gate) und `StaticFeedAdapter` implementieren denselben Port-Trait. Später lassen sich Live-HTTP-Downloader, BSI-CSAF-Aggregatoren oder interne Security-Proxies ohne Änderung am Scan-Kern andocken.
+- **Austauschbarer Melde-Exporter (`IncidentReportExporter`):** `EnisaSrpExporter` erzeugt strukturierte JSON-Entwürfe; sobald die finale offizielle ENISA-SRP-API bzw. nationale CSIRT-Schnittstellen (BSI, CERT.at) feststehen, wird lediglich ein neuer Adapter eingehängt.
+
+---
+
 ## 10. Entwicklungs- & Qualitätswerkzeuge einfach erklärt (Git, GitHub, CI/CD, SemVer & Apache 2.0)
 
 Für Leser außerhalb der Softwareentwicklung (z. B. kaufmännische Projektleitung oder Fördergutachter) erklären wir kurz die eingesetzten Qualitäts- und Nachvollziehbarkeits-Werkzeuge:
 - **Git & GitHub (Das lückenlose Bautagebuch):** Jede einzelne Änderung am Plan oder am Programmcode wird mit genauem Zeitstempel, Autor, Begründung und Prüfsumme (Commit-Hash) gespeichert. Nichts verschwindet spurlos – auch Fehler und deren Behebung bleiben für immer nachvollziehbar.
-- **Semantic Versioning (`v0.1.0` -> `v0.5.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
-- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 29 Tests inkl. der echten SQLite-Datenbank? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
+- **Semantic Versioning (`v0.1.0` -> `v0.6.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
+- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 32 lokalen bzw. 33 CI-Tests inkl. der echten SQLite-Datenbank? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
 - **Apache License 2.0:** Eine weltweit anerkannte, wirtschaftsfreundliche Open-Source-Lizenz. Jeder darf den Code frei nutzen, prüfen, verbessern und einsetzen – unter Wahrung der Urheberrechts- und Lizenzhinweise sowie mit integriertem Patentschutz.
