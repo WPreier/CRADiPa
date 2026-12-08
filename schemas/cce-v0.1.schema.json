@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cradipa.eu/schemas/cce/v0.1.schema.json",
+  "title": "CRADiPa Compliance Envelope (CCE) v0.1",
+  "description": "Vereinheitlichtes, standardkonformes EU-Compliance-Datenmodell zur Verknüpfung von CRA (SBOM/VEX), Digitalem Produktpass (ESPR/BatterieVO), PPWR (Verpackung/EPR) und GPSR.",
+  "type": "object",
+  "required": [
+    "envelope_version",
+    "id",
+    "product_identity",
+    "economic_operators",
+    "cra_digital_security",
+    "dpp_physical_circularity",
+    "ppwr_packaging",
+    "gpsr_safety",
+    "trust_and_proofs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "envelope_version": { "type": "string", "const": "0.1.0" },
+    "id": { "type": "string", "pattern": "^urn:cradipa:cce:[a-zA-Z0-9._:-]+$" },
+    "product_identity": {
+      "type": "object",
+      "required": ["gtin", "name", "granularity", "shop_role"],
+      "additionalProperties": false,
+      "properties": {
+        "gtin": { "type": "string", "pattern": "^[0-9]{8}|[0-9]{12}|[0-9]{13}|[0-9]{14}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "mpn": { "type": ["string", "null"] },
+        "gs1_digital_link": { "type": ["string", "null"], "format": "uri" },
+        "granularity": { "type": "string", "enum": ["model", "batch", "item"] },
+        "eu_dpp_registry_uid": { "type": ["string", "null"] },
+        "shop_role": { "type": "string", "enum": ["distributor", "importer", "manufacturer_own_brand", "fulfillment"] }
+      }
+    },
+    "economic_operators": {
+      "type": "object",
+      "required": ["manufacturer"],
+      "additionalProperties": false,
+      "properties": {
+        "manufacturer": { "$ref": "#/$defs/economic_operator" },
+        "eu_responsible_person": { "oneOf": [{ "$ref": "#/$defs/economic_operator" }, { "type": "null" }] }
+      }
+    },
+    "cra_digital_security": {
+      "type": "object",
+      "required": ["applicable", "category", "ce_marked", "vex_status"],
+      "additionalProperties": false,
+      "properties": {
+        "applicable": { "type": "boolean" },
+        "category": { "type": "string", "enum": ["not_applicable", "boundary_review", "default", "important_class_1", "important_class_2", "critical"] },
+        "ce_marked": { "type": ["boolean", "null"] },
+        "eu_doc_ref": { "oneOf": [{ "$ref": "#/$defs/document_ref" }, { "type": "null" }] },
+        "support_period_end": { "type": ["string", "null"], "format": "date" },
+        "sbom_commitment": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["standard", "merkle_root_sha256", "disclosure_mode"],
+              "additionalProperties": false,
+              "properties": {
+                "standard": { "type": "string", "enum": ["CycloneDX-1.6", "CycloneDX-1.7", "SPDX-3.0.1"] },
+                "merkle_root_sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+                "disclosure_mode": { "type": "string", "enum": ["public", "local_private_vc", "local_private_zk_ready"] }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "vex_status": {
+          "type": "object",
+          "required": ["standard", "active_exploited_cves"],
+          "additionalProperties": false,
+          "properties": {
+            "standard": { "type": "string", "enum": ["none", "OpenVEX-0.2", "CSAF-2.0", "CSAF-2.1", "CycloneDX-VEX"] },
+            "last_checked": { "type": ["string", "null"], "format": "date-time" },
+            "active_exploited_cves": { "type": "integer", "minimum": 0 },
+            "advisory_feed_uri": { "type": ["string", "null"], "format": "uri" }
+          }
+        }
+      }
+    },
+    "dpp_physical_circularity": {
+      "type": "object",
+      "required": ["espr_scope", "battery_regulation", "weee_applicable"],
+      "additionalProperties": false,
+      "properties": {
+        "espr_scope": { "type": "string", "enum": ["not_in_scope", "battery_mandatory_2027_02", "electronics_ict_planned", "active_delegated_act"] },
+        "battery_regulation": {
+          "type": "object",
+          "required": ["contains_battery"],
+          "additionalProperties": false,
+          "properties": {
+            "contains_battery": { "type": "boolean" },
+            "battery_type": { "type": ["string", "null"], "enum": ["portable", "lmt", "industrial_le_2kwh", "industrial_gt_2kwh", "ev", "sli", null] },
+            "capacity_wh": { "type": ["number", "null"], "minimum": 0 },
+            "user_replaceable_art11": { "type": ["boolean", "null"] },
+            "battery_passport_uri": { "type": ["string", "null"], "format": "uri" }
+          }
+        },
+        "eprel_id": { "type": ["string", "null"] },
+        "repairability_score_fr": { "type": ["number", "null"], "minimum": 0, "maximum": 10 },
+        "spare_parts_years": { "type": ["integer", "null"], "minimum": 0 },
+        "weee_applicable": { "type": "boolean" },
+        "weee_registered_countries": { "type": "array", "items": { "type": "string", "pattern": "^[A-Z]{2}$" } }
+      }
+    },
+    "ppwr_packaging": {
+      "type": "object",
+      "required": ["sales_packaging_components"],
+      "additionalProperties": false,
+      "properties": {
+        "sales_packaging_components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["material_code", "mass_grams"],
+            "additionalProperties": false,
+            "properties": {
+              "material_code": { "type": "string" },
+              "mass_grams": { "type": "number", "exclusiveMinimum": 0 },
+              "recycled_content_pct": { "type": ["number", "null"], "minimum": 0, "maximum": 100 }
+            }
+          }
+        },
+        "dimensions_mm": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["l", "w", "h"],
+              "additionalProperties": false,
+              "properties": {
+                "l": { "type": "number", "exclusiveMinimum": 0 },
+                "w": { "type": "number", "exclusiveMinimum": 0 },
+                "h": { "type": "number", "exclusiveMinimum": 0 }
+              }
+            },
+            { "type": "null" }
+          ]
+        },
+        "ppwr_doc_ref": { "oneOf": [{ "$ref": "#/$defs/document_ref" }, { "type": "null" }] },
+        "sorting_labels": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "gpsr_safety": {
+      "type": "object",
+      "required": ["warnings"],
+      "additionalProperties": false,
+      "properties": {
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["lang", "text"],
+            "additionalProperties": false,
+            "properties": {
+              "lang": { "type": "string", "pattern": "^[a-z]{2}$" },
+              "text": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "trust_and_proofs": {
+      "type": "object",
+      "required": ["trust_tier", "attestation_mode"],
+      "additionalProperties": false,
+      "properties": {
+        "trust_tier": { "type": "string", "enum": ["tier_0_unverified_draft", "tier_1_manufacturer_signed", "tier_2_importer_signed", "tier_3_community_verified"] },
+        "attestation_mode": { "type": "string", "enum": ["none", "signed_local_eval", "sd_jwt_vc", "bbs_plus_vc", "zk_sp1_verified", "zk_noir_verified"] },
+        "verifiable_credential_jwt": { "type": ["string", "null"] },
+        "zk_proof_ref": { "type": ["string", "null"] }
+      }
+    }
+  },
+  "$defs": {
+    "economic_operator": {
+      "type": "object",
+      "required": ["name", "country_iso2"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "country_iso2": { "type": "string", "pattern": "^[A-Z]{2}$" },
+        "postal_address": { "type": ["string", "null"] },
+        "electronic_address": { "type": ["string", "null"] },
+        "eubw_did": { "type": ["string", "null"] }
+      }
+    },
+    "document_ref": {
+      "type": "object",
+      "required": ["uri"],
+      "additionalProperties": false,
+      "properties": {
+        "sha256": { "type": ["string", "null"], "pattern": "^[a-fA-F0-9]{64}$" },
+        "uri": { "type": "string", "format": "uri" }
+      }
+    }
+  }
+}

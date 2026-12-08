@@ -1,0 +1,18 @@
+[package]
+name = "cradipa-schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "CRADiPa Compliance Envelope (CCE v0.1) Datenmodell, GS1 GTIN-Prüfung & Digital Link"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

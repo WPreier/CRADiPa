@@ -1,0 +1,26 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# OS & Google Drive
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+~$*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# Web (für späteres Storefront-Widget)
+node_modules/
+dist/
+
+# Lokale Geheimnisse
+.env
+.env.*
+*.pem
+*.key
+secrets/

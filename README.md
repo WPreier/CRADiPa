@@ -1,2 +1,57 @@
-# CRADiPa
-CRA Di Pa - Föderierte RegTech- &amp; Compliance-Infrastruktur für europäische KMU (CRA + Digitaler Produktpass + PPWR).
+# CRADiPa – Föderierte EU-Compliance-Infrastruktur (CRA + DPP + PPWR)
+
+> **Lizenz:** Apache 2.0 · **Sprache:** Rust (Kern, Edge, CLI, Föderation, WASM) + Browser-JS/TS (nur Storefront-Widget & Web-UI)  
+> **Planungs- & Architektur-Repository:** `WPreier/CRADiPa-Plan` (Privat – enthält Stufenplan, regulatorische Dossiers, ADRs, Gate-Reviews & Error-Log)
+
+**CRADiPa** (**C**yber **R**esilience **A**ct + **Di**gitaler Produkt**pa**ss + **PPWR**) ist eine Open-Source-Compliance-Infrastruktur für kleine europäische Webshops (IT, Peripherie, Smart-Home, Konsumgüter mit Elektronik & Verpackung).
+
+Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Produkt- & Verpackungs-Compliance (DPP/ESPR/BatterieVO/PPWR/GPSR)** in einem einheitlichen, lokal-ersten (*Local-First*) Ansatz – ohne sensible ERP-/WaWi-, Lieferanten- oder SBOM-Daten im Klartext in die Cloud auszulagern.
+
+---
+
+## Architektur-Regeln (Kurzfassung)
+
+1. **Keine Scriptsprachen außer JavaScript/TypeScript im Browser:** Der gesamte Kern, die Policy-Engine (`regorus`), Kryptografie/ZK, Konnektoren und Build-Tasks (`xtask`) sind in **Rust** geschrieben.
+2. **Konsequente Trennung Plan vs. Code:** Planung, regulatorische Analysen und Gate-Entscheidungen liegen in `WPreier/CRADiPa-Plan`; dieses Repository enthält ausschließlich die technische Implementierung, formale Schemas, Test-Fixtures und Entwickler-Dokumentation.
+3. **Standardbasiert:** GS1 GTIN / Digital Link (ISO/IEC 15459), CEN-CENELEC JTC 24 (EN 18219–18222), CycloneDX ≥ 1.6, SPDX ≥ 3.0.1, OpenVEX, CSAF 2.0/2.1, W3C VC 2.0 / SD-JWT, PPWR-Materialcodes.
+
+---
+
+## Workspace-Struktur
+
+```text
+CRADiPa/
+├── Cargo.toml                        # Rust Workspace Root
+├── xtask/                            # Kompilierte Rust Build-/Check-Automation (kein Shell/Python!)
+├── crates/
+│   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
+│   └── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
+├── schemas/
+│   └── cce-v0.1.schema.json          # Normatives JSON Schema (Draft 2020-12) für CCE v0.1
+├── fixtures/
+│   ├── cce-v0.1-vectors.json         # 5 kanonische CCE v0.1 Referenz-Testvektoren
+│   └── benchmark-20-skus.json        # 20 reale Geizhals/Haym/Amazon Marktprodukte (IT/Elektronik)
+└── .github/workflows/ci.yml          # Reines Rust CI (fmt, clippy, test)
+```
+
+### Geplante Erweiterung nach Stufenplan
+- **Phase 1:** `cradipa-cra`, `cradipa-dpp`, `cradipa-policy` (`regorus`), `cradipa-connectors` (CSV + erster Shop/WaWi-Connector), `cradipa-edge`, `web/passport-widget` (`<cradipa-passport>`).
+- **Phase 2:** `cradipa-crypto` (W3C VC / SD-JWT / BBS+), `cradipa-federation` (GTIN Compliance Commons), Shopware 6 / WooCommerce Adapter, CVE/OpenVEX/Safety-Gate-Monitoring.
+- **Phase 3:** `cradipa-zk` (`SP1` zkVM / `Noir`), WASM-Verifier, EU DPP Registry & EUBW Adapter.
+
+---
+
+## Entwicklung & Prüfung (Lokal)
+
+Voraussetzung: Aktuelle Rust-Toolchain (`rustc` / `cargo`).
+
+```powershell
+# Hinweis bei Google-Drive-Sync unter Windows: Target-Ordner außerhalb von Google Drive legen
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\cradipa-target"
+
+# Vollständiger Qualitäts-Check (fmt + clippy -D warnings + alle Tests inkl. 20-SKU-Benchmark)
+cargo xtask check
+
+# Alternativ direkt mit Cargo
+cargo test --workspace
+```

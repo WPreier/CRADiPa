@@ -1,0 +1,19 @@
+[package]
+name = "cradipa-ppwr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "PPWR (EU 2025/40) Leervolumen-Rechner (Art. 24), Karton-Optimierung & EPR-Aggregation"
+
+[dependencies]
+cradipa-schema = { path = "../cradipa-schema" }
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
