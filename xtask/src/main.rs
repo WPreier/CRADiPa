@@ -47,7 +47,7 @@ fn check_headers_in_dir(dir: &Path, failures: &mut Vec<String>) -> Result<(), St
         }
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if matches!(ext, "rs" | "md" | "rego") {
+        if matches!(ext, "rs" | "md" | "rego" | "js" | "html") {
             let content = fs::read_to_string(&path)
                 .map_err(|err| format!("Datei '{}' nicht lesbar: {err}", path.display()))?;
             let header_window: String = content.lines().take(12).collect::<Vec<_>>().join("\n");

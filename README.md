@@ -29,16 +29,21 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.2.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.3.0)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz- & Prüf-Automation (kein Shell/Python!)
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
-│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008)
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008/0009)
+│   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
+│   ├── cradipa-connectors/           # Austauschbare Katalog-Adapter (CSV/JTL-Ameise, CCE-JSON) hinter CatalogSource
 │   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
 │   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2), OpenVEX 0.2 & SHA-256 Commitments
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & Registry-Proxy
 │   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (reines Rust OPA/Rego)
-│   └── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
+│   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport-Projektion, GS1-Resolver & HTTP-MCP-Proxy
+├── web/
+│   └── passport-widget/              # <cradipa-passport> Barrierefreies Web Component (WCAG 2.1 AA, Zero-Tracking) + demo.html
 ├── policies/
 │   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket (CRA, BatterieVO, PPWR, GPSR, DE/AT/FR/IT)
 ├── schemas/
@@ -46,12 +51,12 @@ CRADiPa/
 ├── fixtures/
 │   ├── cce-v0.1-vectors.json         # 5 kanonische CCE v0.1 Referenz-Testvektoren
 │   └── benchmark-20-skus.json        # 20 reale Geizhals/Haym/Amazon Marktprodukte (IT/Elektronik)
-└── .github/workflows/ci.yml          # Reines Rust CI (license-check, fmt, clippy, test)
+└── .github/workflows/ci.yml          # Reines Rust CI (license-check, fmt, clippy, test & --all-features SQLite)
 ```
 
 ### Geplante Erweiterung nach Stufenplan
-- **Phase 1b:** `cradipa-connectors` (CSV + erster Shop/WaWi-Connector), `cradipa-edge` (lokaler Daemon + SQLite-Vault), `web/passport-widget` (`<cradipa-passport>`).
-- **Phase 2:** `cradipa-crypto` (W3C VC / SD-JWT / BBS+), `cradipa-federation` (GTIN Compliance Commons), Shopware 6 / WooCommerce Adapter, CVE/OpenVEX/Safety-Gate-Monitoring.
+- **Phase 1 Abschluss (Pilot-Shop):** Konkreter erster Shop-/WaWi-Proxy-Connector (JTL-Wawi / Shopware 6 / Shopify / WooCommerce) sobald Pilot-Shop feststeht.
+- **Phase 2:** `cradipa-crypto` (W3C VC / SD-JWT / BBS+), `cradipa-federation` (GTIN Compliance Commons), CVE/OpenVEX/Safety-Gate-Monitoring.
 - **Phase 3:** `cradipa-zk` (`SP1` zkVM / `Noir`), WASM-Verifier, EU DPP Registry & EUBW Adapter.
 
 ---

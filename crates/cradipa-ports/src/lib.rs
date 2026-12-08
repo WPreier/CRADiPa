@@ -245,16 +245,149 @@ pub trait EprExporter: Send + Sync {
 // 5. Storage / Vault, Shop-Konnektoren, Privacy/ZK & Interne Proxy-Ports
 // ============================================================================
 
-/// Austauschbarer lokaler Speicher-Port (In-Memory, SQLite, SQLCipher, PostgreSQL).
+/// Einzelbuchung einer Verpackungs-Materialmasse für nationale EPR-Register.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EprShipmentRecord {
+    /// Buchungsdatum oder Periode (`YYYY-MM-DD`).
+    pub booked_date: String,
+    /// ISO-2 Zielland des Pakets (z. B. `DE`, `AT`, `FR`, `IT`).
+    pub destination_country_iso2: String,
+    /// EU-Materialcode (z. B. `PAP 20`, `PAP 21`, `LDPE 04`).
+    pub material_code: String,
+    /// Masse in Gramm.
+    pub mass_grams: f64,
+}
+
+/// Öffentliche, datensparsame Projektion für das Storefront-Widget `<cradipa-passport>`.
+///
+/// **Privacy-Garantie:** Enthält ausschließlich gesetzlich vorgeschriebene öffentliche
+/// Produkt-, Sicherheits-, Verpackungs- und Passdaten – niemals Einkaufspreise,
+/// Lieferantenbeziehungen, Lagerbestände oder vertrauliche Roh-SBOMs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicPassportDto {
+    /// GTIN / EAN des Produkts.
+    pub gtin: String,
+    /// Produktname.
+    pub product_name: String,
+    /// Optionale Hersteller-Artikelnummer.
+    pub mpn: Option<String>,
+    /// GS1 Digital Link URI.
+    pub gs1_digital_link: String,
+    /// EN 18220 QR-Code als SVG.
+    pub qr_svg: String,
+    /// Angefordertes Zielland (`DE`, `AT`, `FR`, `IT`, ...).
+    pub country_iso2: String,
+    /// Sprache (`de`, `en`, `fr`, `it`, ...).
+    pub lang: String,
+    /// Aggregierte Compliance-Ampel & Befunde.
+    pub policy_decision: PolicyDecision,
+    /// Öffentliche CRA-Zusammenfassung.
+    pub cra: PublicCraSummary,
+    /// Öffentliche DPP-/Batterie-Zusammenfassung.
+    pub dpp: PublicDppSummary,
+    /// Öffentliche PPWR-/Entsorgungs-Zusammenfassung.
+    pub ppwr: PublicPpwrSummary,
+    /// Öffentliche GPSR-Pflichtangaben.
+    pub gpsr: PublicGpsrSummary,
+}
+
+/// Öffentliche CRA-Angaben für die Produktdetailseite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicCraSummary {
+    /// CRA anwendbar?
+    pub applicable: bool,
+    /// CRA-Kategorie (`default`, `important_class_1`, ...).
+    pub category: String,
+    /// CE-Kennzeichnung bestätigt?
+    pub ce_marked: Option<bool>,
+    /// Support-Zeitraum-Ende (`YYYY-MM-DD`).
+    pub support_period_end: Option<String>,
+    /// Anzahl aktiv ausgenutzter Schwachstellen (KEV).
+    pub active_exploited_cves: u32,
+    /// Nur kryptografisches Commitment (kein Klartext-SBOM-Leak!).
+    pub sbom_commitment_sha256: Option<String>,
+}
+
+/// Öffentliche DPP- und Batterie-Angaben für die Produktdetailseite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicDppSummary {
+    /// ESPR/DPP-Status.
+    pub espr_scope: String,
+    /// EU-DPP-Registry-UID (falls vorhanden).
+    pub eu_dpp_registry_uid: Option<String>,
+    /// Enthält Batterie?
+    pub contains_battery: bool,
+    /// Batterie-Typ.
+    pub battery_type: Option<String>,
+    /// Tragbare Batterie leicht entnehmbar (Art. 11)?
+    pub user_replaceable_art11: Option<bool>,
+    /// Optionale EPREL-ID.
+    pub eprel_id: Option<String>,
+    /// Französischer Reparierbarkeitsindex (0–10).
+    pub repairability_score_fr: Option<f64>,
+    /// Ersatzteilverfügbarkeit in Jahren.
+    pub spare_parts_years: Option<u32>,
+}
+
+/// Öffentliche PPWR- und Entsorgungsangaben für die Produktdetailseite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublicPpwrSummary {
+    /// Materialcodes der Verkaufsverpackung (z. B. `PAP 21`, `LDPE 04`).
+    pub material_codes: Vec<String>,
+    /// Länderspezifischer Sortierhinweis für das angeforderte Zielland.
+    pub country_sorting_label: Option<String>,
+    /// Alle hinterlegten länderspezifischen Sortierhinweise.
+    pub all_sorting_labels: BTreeMap<String, String>,
+}
+
+/// Öffentliche GPSR-Hersteller- und Sicherheitsangaben.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublicGpsrSummary {
+    /// Herstellername.
+    pub manufacturer_name: String,
+    /// Herstellerland (ISO-2).
+    pub manufacturer_country: String,
+    /// Hersteller-Postanschrift.
+    pub manufacturer_address: Option<String>,
+    /// Elektronische Kontaktadresse des Herstellers.
+    pub manufacturer_contact: Option<String>,
+    /// EU-verantwortliche Person (Name, falls Nicht-EU-Hersteller).
+    pub eu_responsible_name: Option<String>,
+    /// EU-verantwortliche Person (Anschrift).
+    pub eu_responsible_address: Option<String>,
+    /// EU-verantwortliche Person (elektronischer Kontakt).
+    pub eu_responsible_contact: Option<String>,
+    /// Warnhinweise in angeforderter Sprache (mit Fallback).
+    pub warnings: Vec<String>,
+}
+
+/// Austauschbarer Speicher-Port (unabhängige Schnittstelle zwischen DB-Engine/Server und Zugriffen:
+/// In-Memory, JSON-Datei, eingebettetes SQLite, künftig PostgreSQL- oder Remote-Vault-Proxy).
 pub trait ComplianceVault: Send + Sync {
-    /// Speichert oder aktualisiert ein `ComplianceEnvelope` lokal anhand seiner GTIN.
+    /// Kennung des konkreten Speicher-Adapters (z. B. `sqlite-bundled`, `json-file`, `in-memory`).
+    fn backend_id(&self) -> &'static str;
+
+    /// Speichert oder aktualisiert ein `ComplianceEnvelope` anhand seiner GTIN.
     fn upsert_envelope(&self, envelope: ComplianceEnvelope) -> Result<(), PortError>;
 
     /// Liest ein `ComplianceEnvelope` anhand der GTIN.
     fn get_by_gtin(&self, gtin: &str) -> Result<Option<ComplianceEnvelope>, PortError>;
 
-    /// Listet alle lokal gespeicherten GTINs.
+    /// Löscht ein `ComplianceEnvelope` anhand der GTIN (`true` wenn vorhanden).
+    fn delete_by_gtin(&self, gtin: &str) -> Result<bool, PortError>;
+
+    /// Listet alle gespeicherten GTINs deterministisch sortiert auf.
     fn list_gtins(&self) -> Result<Vec<String>, PortError>;
+
+    /// Verbucht eine Verpackungs-Materialmasse für nationale EPR-Auswertungen.
+    fn record_epr_entry(&self, entry: EprShipmentRecord) -> Result<(), PortError>;
+
+    /// Aggregiert alle EPR-Massen in Gramm (`Zielland -> Materialcode -> Gramm`),
+    /// optional gefiltert nach Periodenpräfix (z. B. `"2027"` oder `"2027-02"`).
+    fn aggregate_epr_grams(
+        &self,
+        period_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, f64>>, PortError>;
 }
 
 /// Austauschbarer Eingangs-Port für Webshop-/WaWi-/ERP-Kataloge (CSV, JTL, Shopify, Shopware, Woo).

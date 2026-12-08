@@ -1,0 +1,114 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+Lizenz: Apache License, Version 2.0 (siehe LICENSE)
+Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+-->
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CRADiPa – &lt;cradipa-passport&gt; Storefront Demo</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #f3f5f8; margin: 0; padding: 2rem 1rem; color: #14181f; }
+    main { max-width: 720px; margin: 0 auto; }
+    h1 { font-size: 1.35rem; margin-bottom: 0.35rem; }
+    p.lead { color: #4b5563; margin-top: 0; font-size: 0.92rem; }
+    .controls { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 1rem 0; }
+    button.switch { padding: 0.45rem 0.8rem; border-radius: 6px; border: 1px solid #cbd5e1; background: #fff; cursor: pointer; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>CRADiPa Storefront-Widget Demo (&lt;cradipa-passport&gt;)</h1>
+    <p class="lead">Barrierefreies Web Component (WCAG 2.1 AA / Zero-Tracking) – läuft offline mit Demo-Daten oder live gegen <code>cradipa-edge</code> (<code>http://127.0.0.1:8787</code>).</p>
+
+    <div class="controls">
+      <button class="switch" type="button" id="btn-fritz">Offline-Demo: AVM FRITZ!Box 7690 (CRA Annex III Class I)</button>
+      <button class="switch" type="button" id="btn-live">Live-Abruf von lokalem cradipa-edge (:8787)</button>
+    </div>
+
+    <cradipa-passport id="demo-widget" country="DE" lang="de"></cradipa-passport>
+  </main>
+
+  <script type="module">
+    import "./cradipa-passport.js";
+
+    const widget = document.getElementById("demo-widget");
+    const offlineDemoDto = {
+      gtin: "4023125030574",
+      product_name: "AVM FRITZ!Box 7690",
+      mpn: "20003057",
+      gs1_digital_link: "https://id.cradipa.eu/01/04023125030574",
+      qr_svg: "<svg viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'><rect width='100' height='100' fill='#fff'/><rect x='10' y='10' width='24' height='24' fill='#000'/><rect x='66' y='10' width='24' height='24' fill='#000'/><rect x='10' y='66' width='24' height='24' fill='#000'/><text x='50' y='56' text-anchor='middle' font-size='10' font-family='monospace'>GS1 QR</text></svg>",
+      country_iso2: "DE",
+      lang: "de",
+      policy_decision: {
+        engine_id: "regorus-0.15",
+        policy_pack_version: "eu-core-2026.12",
+        overall: "yellow",
+        findings: [
+          {
+            rule_id: "CRA-002",
+            regulation: "CRA",
+            severity: "yellow",
+            message: "CRA Annex III Class I (Important Product): Verschärfte Konformitätsbewertung vor 11.12.2027 verifizieren."
+          }
+        ]
+      },
+      cra: {
+        applicable: true,
+        category: "important_class_1",
+        ce_marked: true,
+        support_period_end: "2031-12-31",
+        active_exploited_cves: 0,
+        sbom_commitment_sha256: null
+      },
+      dpp: {
+        espr_scope: "electronics_ict_planned",
+        eu_dpp_registry_uid: null,
+        contains_battery: false,
+        battery_type: null,
+        user_replaceable_art11: null,
+        eprel_id: null,
+        repairability_score_fr: null,
+        spare_parts_years: 5
+      },
+      ppwr: {
+        material_codes: ["PAP 20"],
+        country_sorting_label: "PAP 20 – Altpapier (Kartonage)",
+        all_sorting_labels: {
+          DE: "PAP 20 – Altpapier (Kartonage)",
+          AT: "PAP 20 – Altpapier / ARA",
+          FR: "Triman + Info-tri: Boîte carton -> Bac de tri",
+          IT: "PAP 20 – Raccolta Carta (CONAI)"
+        }
+      },
+      gpsr: {
+        manufacturer_name: "AVM GmbH",
+        manufacturer_country: "DE",
+        manufacturer_address: "Alt-Moabit 95, 10559 Berlin, DE",
+        manufacturer_contact: "info@avm.de",
+        eu_responsible_name: null,
+        eu_responsible_address: null,
+        eu_responsible_contact: null,
+        warnings: ["Nur mit dem mitgelieferten Netzteil in trockenen Innenräumen betreiben."]
+      }
+    };
+
+    widget.setPassportData(offlineDemoDto);
+
+    document.getElementById("btn-fritz").addEventListener("click", () => {
+      widget.removeAttribute("api-base");
+      widget.setPassportData(structuredClone(offlineDemoDto));
+    });
+
+    document.getElementById("btn-live").addEventListener("click", () => {
+      widget.setAttribute("gtin", "4023125030574");
+      widget.setAttribute("api-base", "http://127.0.0.1:8787");
+      widget.refresh();
+    });
+  </script>
+</body>
+</html>

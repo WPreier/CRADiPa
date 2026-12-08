@@ -1,0 +1,623 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
+//! # `cradipa-edge` – Lokaler Edge-Agent, HTTP/JSON-API & interner Proxy-Router
+//!
+//! Verdrahtet alle fachlichen Bausteine ausschließlich über die austauschbaren Ports aus
+//! `cradipa-ports` (ADR-0008):
+//! - `GET  /health` – Status und aktive austauschbare Adapter-IDs
+//! - `GET  /api/v1/products` – Liste lokal gespeicherter GTINs
+//! - `POST /api/v1/products` – Validierung & Upsert eines `ComplianceEnvelope`
+//! - `POST /api/v1/import/csv` – Universeller CSV-Import (Excel / JTL-Ameise / ERP)
+//! - `GET  /api/v1/products/{gtin}` – Lokale interne Compliance-Ansicht
+//! - `GET  /api/v1/public/passport/{gtin}` – **Zero-Plaintext-Leakage** Projektion (`PublicPassportDto`)
+//!   für das Storefront-Widget `<cradipa-passport>`
+//! - `POST /api/v1/ppwr/assess` – PPWR Art. 24 Leervolumen-Bewertung
+//! - `POST /api/v1/epr/record` & `GET /api/v1/epr/summary` – Lokale EPR-Mengenbuchung & Aggregation
+//! - `GET  /01/{gtin14}` – GS1 Digital Link Resolver mit Content-Negotiation (JSON vs. HTML)
+//! - `POST /mcp` – Interner HTTP JSON-RPC 2.0 Proxy zum `cradipa-mcp` Router
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use cradipa_connectors::CsvCatalogAdapter;
+use cradipa_mcp::{JsonRpcRequest, McpRouter};
+use cradipa_ports::{
+    CarrierFormat, CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort,
+    EprShipmentRecord, EvaluationContext, PackagingCompliancePort, PolicyEvaluator,
+    PublicCraSummary, PublicDppSummary, PublicGpsrSummary, PublicPassportDto, PublicPpwrSummary,
+};
+use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use tower_http::cors::CorsLayer;
+
+/// Abhängigkeits-Container für alle strikt austauschbaren Port-Adapter (ADR-0008).
+#[derive(Clone)]
+pub struct EdgeServices {
+    /// Austauschbares Speicher-Backend (SQLite, JSON-Datei, In-Memory, künftig Postgres/Proxy).
+    pub vault: Arc<dyn ComplianceVault>,
+    /// Austauschbare Policy-Engine (`regorus` lokal oder externer Policy-Proxy).
+    pub policy: Arc<dyn PolicyEvaluator>,
+    /// Austauschbarer PPWR-Rechner.
+    pub packaging: Arc<dyn PackagingCompliancePort>,
+    /// Austauschbarer EN-18220-Datenträger-Encoder (QR SVG/UTF-8).
+    pub carrier: Arc<dyn DataCarrierEncoder>,
+    /// Austauschbarer EU-DPP-Registry-Proxy.
+    pub registry: Arc<dyn DppRegistryPort>,
+    /// Interner MCP-Router über dieselben Ports.
+    pub mcp: Arc<McpRouter>,
+    /// Basis-URL für GS1 Digital Links (z. B. `https://id.cradipa.eu` oder `http://localhost:8787`).
+    pub resolver_base_url: String,
+}
+
+/// Erstellt den vollständig entkoppelten Axum-HTTP-Router für `cradipa-edge`.
+pub fn build_router(services: EdgeServices) -> Router {
+    Router::new()
+        .route("/health", get(handle_health))
+        .route(
+            "/api/v1/products",
+            get(handle_list_products).post(handle_upsert_product),
+        )
+        .route("/api/v1/import/csv", post(handle_import_csv))
+        .route("/api/v1/products/{gtin}", get(handle_get_private_product))
+        .route(
+            "/api/v1/public/passport/{gtin}",
+            get(handle_get_public_passport),
+        )
+        .route("/api/v1/ppwr/assess", post(handle_assess_ppwr))
+        .route("/api/v1/epr/record", post(handle_record_epr))
+        .route("/api/v1/epr/summary", get(handle_epr_summary))
+        .route("/01/{gtin14}", get(handle_gs1_digital_link))
+        .route("/mcp", post(handle_http_mcp_proxy))
+        .layer(CorsLayer::permissive())
+        .with_state(services)
+}
+
+async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "service": "cradipa-edge",
+        "version": env!("CARGO_PKG_VERSION"),
+        "adapters": {
+            "vault": svc.vault.backend_id(),
+            "policy": svc.policy.engine_id()
+        }
+    }))
+}
+
+async fn handle_list_products(
+    State(svc): State<EdgeServices>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let gtins = svc.vault.list_gtins().map_err(internal_err)?;
+    Ok(Json(json!({ "count": gtins.len(), "gtins": gtins })))
+}
+
+async fn handle_upsert_product(
+    State(svc): State<EdgeServices>,
+    Json(envelope): Json<ComplianceEnvelope>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let gtin_val = envelope.product_identity.gtin.clone();
+    svc.vault
+        .upsert_envelope(envelope)
+        .map_err(bad_request_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "status": "stored", "gtin": gtin_val })),
+    ))
+}
+
+async fn handle_import_csv(
+    State(svc): State<EdgeServices>,
+    raw_csv: String,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let adapter = CsvCatalogAdapter::from_csv(raw_csv, &svc.resolver_base_url);
+    let envelopes = adapter.fetch_envelopes().map_err(bad_request_err)?;
+    let mut imported = Vec::with_capacity(envelopes.len());
+    for env in envelopes {
+        let g = env.product_identity.gtin.clone();
+        svc.vault.upsert_envelope(env).map_err(bad_request_err)?;
+        imported.push(g);
+    }
+    Ok(Json(json!({
+        "source": adapter.source_id(),
+        "imported_count": imported.len(),
+        "gtins": imported
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct PassportQuery {
+    #[serde(default = "default_country")]
+    country: String,
+    #[serde(default = "default_lang")]
+    lang: String,
+    #[serde(default = "default_eval_date")]
+    date: String,
+}
+
+fn default_country() -> String {
+    "DE".to_string()
+}
+fn default_lang() -> String {
+    "de".to_string()
+}
+fn default_eval_date() -> String {
+    "2027-02-18".to_string()
+}
+
+async fn handle_get_private_product(
+    State(svc): State<EdgeServices>,
+    Path(gtin_param): Path<String>,
+    Query(query): Query<PassportQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let env = svc
+        .vault
+        .get_by_gtin(&gtin_param)
+        .map_err(internal_err)?
+        .ok_or_else(|| not_found_err(&gtin_param))?;
+
+    let ctx = EvaluationContext {
+        target_countries: vec![query.country.to_uppercase()],
+        evaluation_date: query.date,
+    };
+    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let registry = svc
+        .registry
+        .lookup_by_gtin(&gtin_param)
+        .map_err(internal_err)?;
+
+    Ok(Json(json!({
+        "envelope": env,
+        "policy_decision": decision,
+        "registry_status": registry
+    })))
+}
+
+async fn handle_get_public_passport(
+    State(svc): State<EdgeServices>,
+    Path(gtin_param): Path<String>,
+    Query(query): Query<PassportQuery>,
+) -> Result<Json<PublicPassportDto>, (StatusCode, Json<Value>)> {
+    let dto = build_public_passport(&svc, &gtin_param, &query)?;
+    Ok(Json(dto))
+}
+
+fn project_public_sections(
+    env: ComplianceEnvelope,
+    country_upper: &str,
+    lang_lower: &str,
+) -> (
+    PublicCraSummary,
+    PublicDppSummary,
+    PublicPpwrSummary,
+    PublicGpsrSummary,
+) {
+    let warnings: Vec<String> = {
+        let localized: Vec<String> = env
+            .gpsr_safety
+            .warnings
+            .iter()
+            .filter(|w| w.lang.eq_ignore_ascii_case(lang_lower))
+            .map(|w| w.text.clone())
+            .collect();
+        if localized.is_empty() {
+            env.gpsr_safety
+                .warnings
+                .iter()
+                .map(|w| w.text.clone())
+                .collect()
+        } else {
+            localized
+        }
+    };
+
+    let cra_category_str = serde_json::to_value(env.cra_digital_security.category)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_else(|| "unknown".to_string());
+    let espr_scope_str = serde_json::to_value(env.dpp_physical_circularity.espr_scope)
+        .ok()
+        .and_then(|v| v.as_str().map(ToString::to_string))
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let cra = PublicCraSummary {
+        applicable: env.cra_digital_security.applicable,
+        category: cra_category_str,
+        ce_marked: env.cra_digital_security.ce_marked,
+        support_period_end: env.cra_digital_security.support_period_end,
+        active_exploited_cves: env.cra_digital_security.vex_status.active_exploited_cves,
+        sbom_commitment_sha256: env
+            .cra_digital_security
+            .sbom_commitment
+            .map(|s| s.merkle_root_sha256),
+    };
+    let dpp = PublicDppSummary {
+        espr_scope: espr_scope_str,
+        eu_dpp_registry_uid: env.product_identity.eu_dpp_registry_uid,
+        contains_battery: env
+            .dpp_physical_circularity
+            .battery_regulation
+            .contains_battery,
+        battery_type: env.dpp_physical_circularity.battery_regulation.battery_type,
+        user_replaceable_art11: env
+            .dpp_physical_circularity
+            .battery_regulation
+            .user_replaceable_art11,
+        eprel_id: env.dpp_physical_circularity.eprel_id,
+        repairability_score_fr: env.dpp_physical_circularity.repairability_score_fr,
+        spare_parts_years: env.dpp_physical_circularity.spare_parts_years,
+    };
+    let ppwr = PublicPpwrSummary {
+        material_codes: env
+            .ppwr_packaging
+            .sales_packaging_components
+            .iter()
+            .map(|c| c.material_code.clone())
+            .collect(),
+        country_sorting_label: env
+            .ppwr_packaging
+            .sorting_labels
+            .get(country_upper)
+            .cloned(),
+        all_sorting_labels: env.ppwr_packaging.sorting_labels,
+    };
+    let gpsr = PublicGpsrSummary {
+        manufacturer_name: env.economic_operators.manufacturer.name,
+        manufacturer_country: env.economic_operators.manufacturer.country_iso2,
+        manufacturer_address: env.economic_operators.manufacturer.postal_address,
+        manufacturer_contact: env.economic_operators.manufacturer.electronic_address,
+        eu_responsible_name: env
+            .economic_operators
+            .eu_responsible_person
+            .as_ref()
+            .map(|o| o.name.clone()),
+        eu_responsible_address: env
+            .economic_operators
+            .eu_responsible_person
+            .as_ref()
+            .and_then(|o| o.postal_address.clone()),
+        eu_responsible_contact: env
+            .economic_operators
+            .eu_responsible_person
+            .as_ref()
+            .and_then(|o| o.electronic_address.clone()),
+        warnings,
+    };
+    (cra, dpp, ppwr, gpsr)
+}
+
+fn build_public_passport(
+    svc: &EdgeServices,
+    gtin_param: &str,
+    query: &PassportQuery,
+) -> Result<PublicPassportDto, (StatusCode, Json<Value>)> {
+    let normalized = gtin_param.trim();
+    let env = svc
+        .vault
+        .get_by_gtin(normalized)
+        .map_err(internal_err)?
+        .or_else(|| {
+            let stripped = normalized.strip_prefix('0').unwrap_or(normalized);
+            svc.vault.get_by_gtin(stripped).ok().flatten()
+        })
+        .ok_or_else(|| not_found_err(normalized))?;
+
+    let country_upper = query.country.to_uppercase();
+    let lang_lower = query.lang.to_lowercase();
+    let ctx = EvaluationContext {
+        target_countries: vec![country_upper.clone()],
+        evaluation_date: query.date.clone(),
+    };
+    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+
+    let dl_uri = env
+        .product_identity
+        .gs1_digital_link
+        .clone()
+        .unwrap_or_else(|| {
+            gtin::build_gs1_digital_link(&svc.resolver_base_url, &env.product_identity.gtin)
+                .unwrap_or_else(|_| {
+                    format!("{}/01/{}", svc.resolver_base_url, env.product_identity.gtin)
+                })
+        });
+    let qr_svg = svc
+        .carrier
+        .encode_uri(&dl_uri, CarrierFormat::QrSvg)
+        .map_err(internal_err)?;
+
+    let gtin_out = env.product_identity.gtin.clone();
+    let name_out = env.product_identity.name.clone();
+    let mpn_out = env.product_identity.mpn.clone();
+    let (cra, dpp, ppwr, gpsr) = project_public_sections(env, &country_upper, &lang_lower);
+
+    Ok(PublicPassportDto {
+        gtin: gtin_out,
+        product_name: name_out,
+        mpn: mpn_out,
+        gs1_digital_link: dl_uri,
+        qr_svg,
+        country_iso2: country_upper,
+        lang: lang_lower,
+        policy_decision: decision,
+        cra,
+        dpp,
+        ppwr,
+        gpsr,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct PpwrAssessRequest {
+    carton_id: String,
+    carton_inner_mm: Option<DimensionsMm>,
+    sales_boxes: Vec<DimensionsMm>,
+}
+
+async fn handle_assess_ppwr(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<PpwrAssessRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let eval = svc
+        .packaging
+        .evaluate_empty_space(&req.carton_id, req.carton_inner_mm, &req.sales_boxes)
+        .map_err(bad_request_err)?;
+    Ok(Json(serde_json::to_value(eval).map_err(internal_err)?))
+}
+
+async fn handle_record_epr(
+    State(svc): State<EdgeServices>,
+    Json(entry): Json<EprShipmentRecord>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    svc.vault.record_epr_entry(entry).map_err(bad_request_err)?;
+    Ok((StatusCode::CREATED, Json(json!({ "status": "recorded" }))))
+}
+
+#[derive(Debug, Deserialize)]
+struct EprSummaryQuery {
+    period: Option<String>,
+}
+
+async fn handle_epr_summary(
+    State(svc): State<EdgeServices>,
+    Query(query): Query<EprSummaryQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let totals = svc
+        .vault
+        .aggregate_epr_grams(query.period.as_deref())
+        .map_err(internal_err)?;
+    Ok(Json(json!({
+        "period_filter": query.period,
+        "totals_grams": totals
+    })))
+}
+
+async fn handle_gs1_digital_link(
+    State(svc): State<EdgeServices>,
+    Path(gtin14): Path<String>,
+    Query(query): Query<PassportQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let dto = match build_public_passport(&svc, &gtin14, &query) {
+        Ok(dto) => dto,
+        Err((status, body)) => return (status, body).into_response(),
+    };
+
+    let wants_json = headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|s| s.contains("application/json") || s.contains("application/ld+json"));
+
+    if wants_json {
+        Json(dto).into_response()
+    } else {
+        let html = format!(
+            "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
+             <title>CRADiPa DPP – {name}</title>\
+             <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\
+             <body style=\"font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem\">\
+             <h1>Digitaler Produktpass: {name}</h1>\
+             <p><strong>GTIN:</strong> {gtin} · <strong>Hersteller:</strong> {mfr} ({mfr_c})</p>\
+             <p><strong>Compliance-Status:</strong> {overall:?}</p>\
+             <div>{qr}</div>\
+             <p><a href=\"/api/v1/public/passport/{gtin}?country={country}&amp;lang={lang}\">Maschinenlesbares JSON öffnen</a></p>\
+             </body></html>",
+            lang = dto.lang,
+            name = escape_html(&dto.product_name),
+            gtin = escape_html(&dto.gtin),
+            mfr = escape_html(&dto.gpsr.manufacturer_name),
+            mfr_c = escape_html(&dto.gpsr.manufacturer_country),
+            overall = dto.policy_decision.overall,
+            qr = dto.qr_svg,
+            country = dto.country_iso2,
+        );
+        Html(html).into_response()
+    }
+}
+
+async fn handle_http_mcp_proxy(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<JsonRpcRequest>,
+) -> Json<Value> {
+    match svc.mcp.handle_request(&req) {
+        Some(resp) => Json(serde_json::to_value(resp).unwrap_or_else(|_| json!({}))),
+        None => Json(json!({ "status": "accepted" })),
+    }
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn bad_request_err(err: impl ToString) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(
+            serde_json::to_value(ErrorBody {
+                error: err.to_string(),
+            })
+            .unwrap_or_default(),
+        ),
+    )
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn internal_err(err: impl ToString) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(
+            serde_json::to_value(ErrorBody {
+                error: err.to_string(),
+            })
+            .unwrap_or_default(),
+        ),
+    )
+}
+
+fn not_found_err(gtin_val: &str) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(
+            json!({ "error": format!("Produkt mit GTIN '{gtin_val}' nicht im lokalen Vault gefunden") }),
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::Request;
+    use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
+    use cradipa_policy::RegorusPolicyEngine;
+    use cradipa_ppwr::LocalPpwrAdapter;
+    use cradipa_vault::InMemoryVault;
+    use tower::ServiceExt;
+
+    fn test_app() -> Router {
+        let vault: Arc<dyn ComplianceVault> = Arc::new(InMemoryVault::new());
+        let policy: Arc<dyn PolicyEvaluator> =
+            Arc::new(RegorusPolicyEngine::with_default_eu_pack());
+        let packaging: Arc<dyn PackagingCompliancePort> = Arc::new(LocalPpwrAdapter);
+        let carrier: Arc<dyn DataCarrierEncoder> = Arc::new(QrDataCarrierAdapter);
+        let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
+        let mcp = Arc::new(McpRouter::new(
+            Arc::clone(&policy),
+            Arc::clone(&packaging),
+            Arc::clone(&carrier),
+        ));
+
+        build_router(EdgeServices {
+            vault,
+            policy,
+            packaging,
+            carrier,
+            registry,
+            mcp,
+            resolver_base_url: "https://id.cradipa.eu".to_string(),
+        })
+    }
+
+    #[tokio::test]
+    async fn end_to_end_csv_import_public_passport_gs1_resolver_and_mcp_proxy() {
+        let app = test_app();
+
+        // 1. Health check reports interchangeable adapter IDs
+        let health_resp = app
+            .clone()
+            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health_resp.status(), StatusCode::OK);
+
+        // 2. Import product via universal CSV endpoint (semicolon-delimited like JTL-Ameise)
+        let csv_payload = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_name;eu_responsible_country;cra_category;ce_marked;contains_battery;battery_type;user_replaceable_art11;packaging_material;packaging_mass_grams;dim_l_mm;dim_w_mm;dim_h_mm
+4023125030574;AVM FRITZ!Box 7690;20003057;distributor;AVM GmbH;DE;;;important_class_1;true;false;;;PAP 20;210;295;240;85
+";
+        let import_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/import/csv")
+                    .body(Body::from(csv_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(import_resp.status(), StatusCode::OK);
+
+        // 3. Query Zero-Plaintext-Leakage Public Passport for <cradipa-passport>
+        let passport_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/public/passport/4023125030574?country=DE&lang=de")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(passport_resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(passport_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let dto: PublicPassportDto = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(dto.gtin, "4023125030574");
+        assert!(dto.qr_svg.contains("<svg"));
+        assert!(
+            dto.policy_decision
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "CRA-002")
+        );
+
+        // 4. GS1 Digital Link Resolver (/01/04023125030574) with JSON Content-Negotiation
+        let dl_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/01/04023125030574")
+                    .header(header::ACCEPT, "application/json")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dl_resp.status(), StatusCode::OK);
+
+        // 5. Internal HTTP MCP Proxy (/mcp)
+        let mcp_body = json!({
+            "jsonrpc": "2.0",
+            "id": 42,
+            "method": "tools/call",
+            "params": {
+                "name": "cradipa_validate_gtin",
+                "arguments": { "gtin": "4023125030574" }
+            }
+        });
+        let mcp_resp = app
+            .oneshot(
+                Request::post("/mcp")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(mcp_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_resp.status(), StatusCode::OK);
+    }
+}

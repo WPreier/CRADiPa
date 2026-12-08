@@ -25,5 +25,8 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Run xtask check (fmt, clippy, test)
+      - name: Run xtask check (license-check, fmt, clippy, test)
         run: cargo xtask check
+
+      - name: Verify SQLite Vault Adapter (--all-features)
+        run: cargo test --workspace --all-features

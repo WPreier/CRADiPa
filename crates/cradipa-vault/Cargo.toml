@@ -1,0 +1,22 @@
+[package]
+name = "cradipa-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Austauschbare Speicher-Adapter (SQLite, JSON-File, In-Memory) hinter dem unabhängigen ComplianceVault-Port"
+
+[features]
+default = []
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+rusqlite = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

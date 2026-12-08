@@ -9,6 +9,15 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.3.0] - 2026-12-08
+
+### Hinzugefügt
+- **`crates/cradipa-vault` (ADR-0009):** Unabhängige Speicher-Schnittstelle (`ComplianceVault`) mit drei austauschbaren Adaptern (`SqliteVault` mit WAL & Schema-Migration hinter Feature `sqlite`, `JsonFileVault`, `InMemoryVault`) und gemeinsamer Vertrags-Testsuite.
+- **`crates/cradipa-connectors` (WP 1.3):** Austauschbare Katalog-Adapter (`CsvCatalogAdapter` mit automatischer Semikolon-/Komma-Erkennung für Excel/JTL-Ameise sowie `JsonCatalogAdapter`).
+- **`crates/cradipa-edge` (WP 1.3):** Lokaler Axum HTTP/JSON API-Daemon mit strikter Port-Injection, Zero-Plaintext-Leakage `PublicPassportDto` (`/api/v1/public/passport/{gtin}`), PPWR-/EPR-Endpunkten, GS1-Digital-Link-Content-Negotiation-Resolver (`/01/{gtin14}`) und internem HTTP-MCP-Proxy (`/mcp`).
+- **`web/passport-widget` (WP 1.4):** Barrierefreies (WCAG 2.1 AA / BFSG), Zero-Tracking Vanilla-JS Web Component `<cradipa-passport>` (Shadow DOM, Länderumschaltung DE/AT/FR/IT) inkl. interaktiver `demo.html`.
+- **CI & Lizenz-Check:** `xtask license-check` prüft nun auch `.js`- und `.html`-Dateien; GitHub Actions CI testet zusätzlich `cargo test --workspace --all-features` inkl. `SqliteVault`.
+
 ## [0.2.0] - 2026-12-08
 
 ### Hinzugefügt

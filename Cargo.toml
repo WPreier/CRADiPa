@@ -9,22 +9,31 @@ members = [
     "crates/cradipa-dpp",
     "crates/cradipa-policy",
     "crates/cradipa-mcp",
+    "crates/cradipa-vault",
+    "crates/cradipa-connectors",
+    "crates/cradipa-edge",
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/WPreier/CRADiPa"
 authors = ["Wolfgang Preier & Antigravity (AI Co-Author) <cradipa@users.noreply.github.com>"]
 
 [workspace.dependencies]
+axum = "0.8"
+csv = "1.4"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 regorus = { version = "0.15", default-features = false, features = ["arc", "regex", "semver", "base64", "hex"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
+tokio = { version = "1.54", features = ["macros", "rt-multi-thread", "net", "signal"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["cors"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

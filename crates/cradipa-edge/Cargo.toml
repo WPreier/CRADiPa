@@ -1,0 +1,33 @@
+[package]
+name = "cradipa-edge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Lokaler CRADiPa Edge-Agent: HTTP/JSON API, Public Passport Projektion, GS1 Digital Link Resolver & interner MCP-Proxy"
+
+[features]
+default = []
+sqlite = ["cradipa-vault/sqlite"]
+
+[dependencies]
+axum = { workspace = true }
+cradipa-connectors = { path = "../cradipa-connectors" }
+cradipa-dpp = { path = "../cradipa-dpp" }
+cradipa-mcp = { path = "../cradipa-mcp" }
+cradipa-policy = { path = "../cradipa-policy" }
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-ppwr = { path = "../cradipa-ppwr" }
+cradipa-schema = { path = "../cradipa-schema" }
+cradipa-vault = { path = "../cradipa-vault" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+
+[dev-dependencies]
+tower = { workspace = true }
+
+[lints]
+workspace = true
