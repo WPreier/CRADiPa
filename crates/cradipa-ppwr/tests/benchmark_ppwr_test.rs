@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
 //! PPWR-Simulation über alle 20 realen Geizhals/Haym/Amazon Benchmark-Produkte.
 
 use cradipa_ppwr::{ShippingCarton, assess_empty_space, recommend_carton};

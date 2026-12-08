@@ -8,6 +8,7 @@ authors.workspace = true
 description = "PPWR (EU 2025/40) Leervolumen-Rechner (Art. 24), Karton-Optimierung & EPR-Aggregation"
 
 [dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
 serde = { workspace = true }
 thiserror = { workspace = true }

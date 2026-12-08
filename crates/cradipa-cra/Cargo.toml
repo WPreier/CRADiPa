@@ -1,0 +1,18 @@
+[package]
+name = "cradipa-cra"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "CRA (EU 2024/2847) CycloneDX 1.6+ SBOM-Parser (BSI TR-03183-2), OpenVEX-Auswertung & Privacy-Commitments"
+
+[dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

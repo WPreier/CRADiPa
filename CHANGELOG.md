@@ -1,6 +1,23 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+Lizenz: Apache License, Version 2.0 (siehe LICENSE)
+Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+-->
+
 # Changelog
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
+
+## [0.2.0] - 2026-12-08
+
+### Hinzugefügt
+- **Hexagonale Austauschbarkeit (`crates/cradipa-ports`, ADR-0008):** Reine Port-Traits für Policy-Engine, SBOM/VEX, DPP/QR, PPWR/EPR, Vault, Shop-Konnektoren, Attestate und interne Proxy-Services.
+- **`crates/cradipa-cra` (WP 1.1):** CycloneDX 1.6+ Parser & BSI TR-03183-2 Validator, OpenVEX 0.2 Evaluator, SHA-256 SBOM-Commitment (Privacy-by-Design) & CRA-Risikoklassifizierer.
+- **`crates/cradipa-dpp` (WP 1.1):** EN 18219 Identifikator-Prüfung, reiner Rust QR-Code-SVG-Encoder (EN 18220 / GS1 Digital Link), BatterieVO-Art.-11- & 2-kWh-DPP-Grenzwertprüfung.
+- **`crates/cradipa-policy` (WP 1.2):** Austauschbare `PolicyEvaluator`-Implementierung auf Basis von `regorus` (reines Rust OPA/Rego) inkl. versionierter Policy-Packs (`policies/eu-core.rego` für CRA, BatterieVO Feb 2027, PPWR, GPSR und Länderregeln `DE`, `AT`, `FR`, `IT`) – verifiziert gegen alle 20 Geizhals-Benchmark-SKUs.
+- **`crates/cradipa-mcp`:** Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0 über stdio/API) Server auf Basis von `cradipa-ports` (`validate_gtin`, `evaluate_product`, `assess_ppwr_carton`, `generate_dpp_qr`).
+- **`xtask license-check`:** Automatisierte Prüfung von `SPDX-License-Identifier: Apache-2.0` und Co-Autoren-Hinweis (`Wolfgang Preier & Antigravity`) in allen `.rs`-, `.md`- und `.rego`-Dateien.
 
 ## [0.1.0] - 2026-12-08
 

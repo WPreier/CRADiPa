@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
 //! PPWR (Verordnung (EU) 2025/40) Berechnungs- & Aggregationsmodul.
 //!
 //! Implementiert:
@@ -5,6 +11,7 @@
 //! - Empfehlung des kleinsten passenden Versandkartons / der Versandtasche
 //! - Lokale EPR-Materialgewichts-Aggregation nach `Zielland × Materialcode` (z. B. `DE / PAP 20`).
 
+use cradipa_ports::{PackagingCompliancePort, PackagingEvaluationDto, PortError};
 use cradipa_schema::{DimensionsMm, PackagingComponent};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -188,6 +195,37 @@ impl EprLedger {
             .copied()
             .unwrap_or(0.0)
             / 1_000.0
+    }
+}
+
+/// Standard-Adapter für den austauschbaren `PackagingCompliancePort` (ADR-0008).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LocalPpwrAdapter;
+
+impl PackagingCompliancePort for LocalPpwrAdapter {
+    fn evaluate_empty_space(
+        &self,
+        carton_id: &str,
+        carton_inner_mm: Option<DimensionsMm>,
+        sales_boxes: &[DimensionsMm],
+    ) -> Result<PackagingEvaluationDto, PortError> {
+        let carton = ShippingCarton {
+            id: carton_id.to_string(),
+            name: carton_id.to_string(),
+            inner_mm: carton_inner_mm,
+            tare_grams: 0.0,
+            material_code: "PAP 20".to_string(),
+        };
+        let res =
+            assess_empty_space(&carton, sales_boxes).map_err(|err| PortError::InvalidInput {
+                port: "PackagingCompliancePort",
+                detail: err.to_string(),
+            })?;
+        Ok(PackagingEvaluationDto {
+            carton_id: res.carton_id,
+            empty_space_pct: res.empty_space_pct,
+            compliant_art24: res.compliant_art24,
+        })
     }
 }
 

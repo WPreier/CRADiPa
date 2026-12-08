@@ -3,19 +3,27 @@ resolver = "2"
 members = [
     "xtask",
     "crates/cradipa-schema",
+    "crates/cradipa-ports",
     "crates/cradipa-ppwr",
+    "crates/cradipa-cra",
+    "crates/cradipa-dpp",
+    "crates/cradipa-policy",
+    "crates/cradipa-mcp",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/WPreier/CRADiPa"
-authors = ["Wolfgang Preier <cradipa@users.noreply.github.com>"]
+authors = ["Wolfgang Preier & Antigravity (AI Co-Author) <cradipa@users.noreply.github.com>"]
 
 [workspace.dependencies]
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+regorus = { version = "0.15", default-features = false, features = ["arc", "regex", "semver", "base64", "hex"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+sha2 = "0.10"
 thiserror = "2.0"
 
 [workspace.lints.rust]

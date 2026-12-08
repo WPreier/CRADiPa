@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
 //! GS1 GTIN-8/12/13/14 Validierung und GS1 Digital Link URI-Erzeugung (ISO/IEC 15459).
 
 use crate::SchemaError;

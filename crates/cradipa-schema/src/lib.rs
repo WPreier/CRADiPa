@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
 //! Normatives Rust-Datenmodell für das **CRADiPa Compliance Envelope (CCE v0.1)**.
 //!
 //! Verknüpft CRA (SBOM/VEX/CE), Digitalen Produktpass (ESPR/BatterieVO/EN 18219),

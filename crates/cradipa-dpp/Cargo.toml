@@ -1,0 +1,17 @@
+[package]
+name = "cradipa-dpp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Digitaler Produktpass (ESPR EN 18219/18220/18222), GS1 Digital Link QR-Encoder & BatterieVO (EU 2023/1542)"
+
+[dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+qrcode = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

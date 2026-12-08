@@ -1,0 +1,18 @@
+[package]
+name = "cradipa-policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Austauschbare PolicyEvaluator-Implementierung auf Basis von regorus (reines Rust OPA/Rego)"
+
+[dependencies]
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-schema = { path = "../cradipa-schema" }
+regorus = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

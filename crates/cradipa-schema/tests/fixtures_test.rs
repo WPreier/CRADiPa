@@ -1,3 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
 //! Integrationstests gegen die 5 kanonischen CCE v0.1 Vektoren und die 20 Geizhals-Benchmark-SKUs.
 
 use cradipa_schema::{ComplianceEnvelope, gtin};

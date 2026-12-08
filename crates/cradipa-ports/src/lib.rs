@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+// Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+//
+// Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+
+//! # `cradipa-ports` – Hexagonale Systemgrenzen (Ports & Adapters)
+//!
+//! Dieses Crate definiert **ausschließlich austauschbare Schnittstellen (Traits)** und
+//! neutrale Datentransferobjekte (DTOs) gemäß **ADR-0008**.
+//!
+//! **Architekturprinzip:** Keine Geschäftslogik darf direkt von einer konkreten
+//! Datenbank, Policy-Engine (`regorus`), Shop-API, QR-Bibliothek, Kryptografie-Implementierung
+//! oder einem externen Behörden-Endpunkt abhängen. Jedes Teilsystem ist über einen Port
+//! austauschbar – sowohl durch alternative Rust-Adapter als auch durch interne Proxy-Services
+//! (HTTP/JSON) oder MCP-Brücken.
+
+use cradipa_schema::{ComplianceEnvelope, DimensionsMm};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use thiserror::Error;
+
+/// Einheitlicher Fehlervertrag über alle Port-Grenzen hinweg.
+#[derive(Debug, Error)]
+pub enum PortError {
+    /// Ungültige Eingabedaten für den jeweiligen Adapter.
+    #[error("Ungültige Eingabe im Port '{port}': {detail}")]
+    InvalidInput {
+        /// Name des betroffenen Ports.
+        port: &'static str,
+        /// Fehlerbeschreibung.
+        detail: String,
+    },
+    /// Fehler bei der Auswertung oder Verarbeitung im konkreten Adapter.
+    #[error("Adapter-Fehler in '{adapter}': {detail}")]
+    AdapterFailure {
+        /// Kennung des konkreten Adapters (z. B. `regorus`, `sqlite`, `eu-dpp-proxy`).
+        adapter: String,
+        /// Fehlerbeschreibung.
+        detail: String,
+    },
+    /// Angefragtes Objekt nicht gefunden.
+    #[error("Objekt nicht gefunden: {0}")]
+    NotFound(String),
+    /// Externer Dienst oder interner Proxy nicht erreichbar.
+    #[error("Externer Proxy/Dienst '{service}' nicht verfügbar: {detail}")]
+    UpstreamUnavailable {
+        /// Dienstname.
+        service: String,
+        /// Ursache.
+        detail: String,
+    },
+}
+
+// ============================================================================
+// 1. Policy-Evaluation Port (austauschbar: regorus lokal <-> externer OPA-Proxy)
+// ============================================================================
+
+/// Ergebnisstatus einer Compliance-Prüfung (Compliance-Ampel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficLight {
+    /// Alle anwendbaren Pflichtregeln erfüllt (nur bei vertrauenswürdigen Daten).
+    Green,
+    /// Teilweise erfüllt / Nachweise oder manuelle Prüfung ausstehend.
+    Yellow,
+    /// Kritischer Verstoß oder Verkaufsrisiko (z. B. fehlender EU-Verantwortlicher, aktive KEV).
+    Red,
+}
+
+/// Einzelbefund einer Policy-Regel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyFinding {
+    /// Eindeutige Regel-ID (z. B. `CRA-001`, `BAT-2027-01`, `GPSR-001`, `PPWR-DE-01`).
+    pub rule_id: String,
+    /// Betroffener Rechtsrahmen (`CRA`, `DPP`, `BATTERY`, `PPWR`, `GPSR`, `EPR`).
+    pub regulation: String,
+    /// Schweregrad (`green`, `yellow`, `red`).
+    pub severity: TrafficLight,
+    /// Menschenlesbare Begründung & Handlungsempfehlung.
+    pub message: String,
+}
+
+/// Kontext einer Compliance-Auswertung (Zielmärkte, Stichtag).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvaluationContext {
+    /// ISO-2 Zielländer des Webshops (z. B. `["DE", "AT", "FR", "IT"]`).
+    pub target_countries: Vec<String>,
+    /// Bewertungsdatum (`YYYY-MM-DD`), steuert zeitabhängige Stichtage (z. B. 2027-02-18).
+    pub evaluation_date: String,
+}
+
+/// Gesamtergebnis einer Policy-Auswertung für ein Produkt-Envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyDecision {
+    /// Verwendete Policy-Engine (z. B. `regorus-0.15`).
+    pub engine_id: String,
+    /// Versioniertes Regelpaket (z. B. `eu-core-2026.12`).
+    pub policy_pack_version: String,
+    /// Aggregierte Compliance-Ampel.
+    pub overall: TrafficLight,
+    /// Liste aller Einzelbefunde.
+    pub findings: Vec<PolicyFinding>,
+}
+
+/// Austauschbarer Port für Regel- und Gesetzesauswertungen.
+pub trait PolicyEvaluator: Send + Sync {
+    /// Gibt die Kennung des konkreten Adapters zurück.
+    fn engine_id(&self) -> &'static str;
+
+    /// Bewertet ein `ComplianceEnvelope` im gegebenen Kontext (`target_countries`, Datum).
+    fn evaluate(
+        &self,
+        envelope: &ComplianceEnvelope,
+        ctx: &EvaluationContext,
+    ) -> Result<PolicyDecision, PortError>;
+}
+
+// ============================================================================
+// 2. CRA / SBOM / VEX Ports (austauschbar: CycloneDX, SPDX, OpenVEX, CSAF)
+// ============================================================================
+
+/// Normalisierte Zusammenfassung einer geparsten SBOM (ohne Roh-SBOM nach außen zu leaken).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SbomSummary {
+    /// Erkanntes Format (`CycloneDX-1.6`, `SPDX-3.0.1`, ...).
+    pub format: String,
+    /// Anzahl enthaltener Komponenten.
+    pub component_count: usize,
+    /// Deterministischer SHA-256-Hash über die kanonische Komponentenliste.
+    pub commitment_sha256: String,
+    /// Erfüllt Mindestanforderungen gemäß BSI TR-03183-2 v2.1.0?
+    pub bsi_tr03183_2_compliant: bool,
+    /// Fehlende Pflichtfelder bei Nichtkonformität.
+    pub missing_requirements: Vec<String>,
+}
+
+/// Austauschbarer Port zum Parsen und Prüfen von SBOM-Dokumenten.
+pub trait SbomParser: Send + Sync {
+    /// Gibt das unterstützte Format zurück.
+    fn format_name(&self) -> &'static str;
+
+    /// Parst eine Roh-SBOM (JSON) und liefert eine datensparsame Zusammenfassung + Commitment.
+    fn parse_and_validate(&self, raw_json: &str) -> Result<SbomSummary, PortError>;
+}
+
+/// Normalisierte Auswertung von VEX-/Advisory-Informationen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VexAssessment {
+    /// Anzahl geprüfter Statements.
+    pub total_statements: usize,
+    /// Anzahl aktiv betroffener Schwachstellen (`affected`).
+    pub affected_count: usize,
+    /// Anzahl explizit als `not_affected` deklarierter Einträge.
+    pub not_affected_count: usize,
+    /// Anzahl behobener Einträge (`fixed`).
+    pub fixed_count: usize,
+    /// Liste offener betroffener CVE-IDs.
+    pub open_cves: Vec<String>,
+}
+
+/// Austauschbarer Port zur Auswertung von OpenVEX / CSAF / CycloneDX-VEX.
+pub trait VexEvaluator: Send + Sync {
+    /// Bewertet ein VEX-Dokument (JSON) für ein Produkt.
+    fn evaluate_vex(&self, raw_json: &str) -> Result<VexAssessment, PortError>;
+}
+
+// ============================================================================
+// 3. DPP & Data-Carrier Ports (austauschbar: QR/SVG, ZPL, EU DPP Registry Proxy)
+// ============================================================================
+
+/// Ausgabemedium eines EN-18220-Datenträgers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CarrierFormat {
+    /// Vektorgrafik (SVG) für Web & Druck.
+    QrSvg,
+    /// ASCII-Darstellung für Terminal/Diagnose.
+    QrUtf8,
+}
+
+/// Austauschbarer Port zur Erzeugung physischer/digitaler DPP-Datenträger (EN 18220).
+pub trait DataCarrierEncoder: Send + Sync {
+    /// Kodiert eine GS1-Digital-Link-URI in das gewünschte Zielformat.
+    fn encode_uri(&self, uri: &str, format: CarrierFormat) -> Result<String, PortError>;
+}
+
+/// Antwort eines (austauschbaren) EU-DPP-Registry-Proxys (EN 18222).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryLookupResult {
+    /// Gefundene EU-Registry-UID.
+    pub eu_dpp_registry_uid: Option<String>,
+    /// Status im Register (`active`, `not_registered`, `revoked`, `unknown`).
+    pub status: String,
+    /// Verwendeter Proxy/Endpunkt.
+    pub source_endpoint: String,
+}
+
+/// Austauschbarer Port / Proxy-Vertrag für das EU DPP Registry (ESPR Art. 13).
+pub trait DppRegistryPort: Send + Sync {
+    /// Fragt den Registrierungsstatus für eine GTIN ab (über lokalen Cache oder EU-Proxy).
+    fn lookup_by_gtin(&self, gtin: &str) -> Result<RegistryLookupResult, PortError>;
+}
+
+// ============================================================================
+// 4. PPWR & EPR Ports (austauschbar: lokaler Rechner, Länder-Exporter)
+// ============================================================================
+
+/// Neutrales Ergebnis einer PPWR-Kartonprüfung über die Port-Grenze.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackagingEvaluationDto {
+    /// Gewählter Karton.
+    pub carton_id: String,
+    /// Berechnetes Leervolumen in Prozent.
+    pub empty_space_pct: f64,
+    /// Erfüllt PPWR Art. 24 (≤ 50 %)?
+    pub compliant_art24: bool,
+}
+
+/// Austauschbarer Port für Verpackungs- & Leervolumen-Prüfungen.
+pub trait PackagingCompliancePort: Send + Sync {
+    /// Bewertet das Leervolumen für eine oder mehrere Verkaufsverpackungen im angegebenen Karton.
+    fn evaluate_empty_space(
+        &self,
+        carton_id: &str,
+        carton_inner_mm: Option<DimensionsMm>,
+        sales_boxes: &[DimensionsMm],
+    ) -> Result<PackagingEvaluationDto, PortError>;
+}
+
+/// Austauschbarer Port für länderspezifische EPR-Exporte (LUCID, ARA, CITEO, CONAI, BDO, ...).
+pub trait EprExporter: Send + Sync {
+    /// ISO-2 Zielland (z. B. `DE`, `AT`, `FR`, `IT`).
+    fn country_iso2(&self) -> &'static str;
+
+    /// Erzeugt ein meldefähiges Export-Dokument (z. B. CSV/JSON) aus Materialmassen (Materialcode -> Gramm).
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError>;
+}
+
+// ============================================================================
+// 5. Storage / Vault, Shop-Konnektoren, Privacy/ZK & Interne Proxy-Ports
+// ============================================================================
+
+/// Austauschbarer lokaler Speicher-Port (In-Memory, SQLite, SQLCipher, PostgreSQL).
+pub trait ComplianceVault: Send + Sync {
+    /// Speichert oder aktualisiert ein `ComplianceEnvelope` lokal anhand seiner GTIN.
+    fn upsert_envelope(&self, envelope: ComplianceEnvelope) -> Result<(), PortError>;
+
+    /// Liest ein `ComplianceEnvelope` anhand der GTIN.
+    fn get_by_gtin(&self, gtin: &str) -> Result<Option<ComplianceEnvelope>, PortError>;
+
+    /// Listet alle lokal gespeicherten GTINs.
+    fn list_gtins(&self) -> Result<Vec<String>, PortError>;
+}
+
+/// Austauschbarer Eingangs-Port für Webshop-/WaWi-/ERP-Kataloge (CSV, JTL, Shopify, Shopware, Woo).
+pub trait CatalogSource: Send + Sync {
+    /// Kennung der Quelle (z. B. `csv`, `jtl-wawi`, `shopify`, `shopware6`, `woocommerce`).
+    fn source_id(&self) -> &'static str;
+
+    /// Lädt Produkt-Envelopes oder Roh-Stammdaten aus dem angebundenen System.
+    fn fetch_envelopes(&self) -> Result<Vec<ComplianceEnvelope>, PortError>;
+}
+
+/// Austauschbarer Privacy-/Attestierungs-Port (Stufe 1: SD-JWT/BBS+, Stufe 2: SP1/Noir zkVM).
+pub trait AttestationPort: Send + Sync {
+    /// Kennung des kryptografischen Backends.
+    fn backend_id(&self) -> &'static str;
+
+    /// Erzeugt ein signiertes öffentliches Compliance-Attestat (ohne interne Rohdaten).
+    fn issue_public_attestation(
+        &self,
+        envelope: &ComplianceEnvelope,
+        decision: &PolicyDecision,
+    ) -> Result<String, PortError>;
+}
+
+/// Generischer interner Proxy-Port für austauschbare externe Dienste
+/// (z. B. EPREL, EU Safety Gate, ENISA-SRP-Bridge, EDC/Tractus-X oder optionale KI-Wissens-Node).
+pub trait ExternalProxyPort: Send + Sync {
+    /// Eindeutiger Name des gekapselten externen Dienstes.
+    fn service_name(&self) -> &'static str;
+
+    /// Sendet eine strukturierte JSON-Anfrage über den Proxy-Adapter und liefert JSON zurück.
+    fn invoke(
+        &self,
+        operation: &str,
+        payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PortError>;
+}

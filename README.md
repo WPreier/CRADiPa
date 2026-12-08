@@ -1,6 +1,14 @@
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+Lizenz: Apache License, Version 2.0 (siehe LICENSE)
+Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+-->
+
 # CRADiPa – Föderierte EU-Compliance-Infrastruktur (CRA + DPP + PPWR)
 
-> **Lizenz:** Apache 2.0 · **Sprache:** Rust (Kern, Edge, CLI, Föderation, WASM) + Browser-JS/TS (nur Storefront-Widget & Web-UI)  
+> **Lizenz:** Apache 2.0 · **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)  
+> **Sprache:** Rust (Kern, Ports, Policy, MCP, Edge, Föderation, WASM) + Browser-JS/TS (nur Storefront-Widget & Web-UI)  
 > **Planungs- & Architektur-Repository:** `WPreier/CRADiPa-Plan` (Privat – enthält Stufenplan, regulatorische Dossiers, ADRs, Gate-Reviews & Error-Log)
 
 **CRADiPa** (**C**yber **R**esilience **A**ct + **Di**gitaler Produkt**pa**ss + **PPWR**) ist eine Open-Source-Compliance-Infrastruktur für kleine europäische Webshops (IT, Peripherie, Smart-Home, Konsumgüter mit Elektronik & Verpackung).
@@ -21,21 +29,28 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root
-├── xtask/                            # Kompilierte Rust Build-/Check-Automation (kein Shell/Python!)
+├── Cargo.toml                        # Rust Workspace Root (v0.2.0)
+├── xtask/                            # Kompilierte Rust Build-, Lizenz- & Prüf-Automation (kein Shell/Python!)
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
-│   └── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008)
+│   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
+│   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2), OpenVEX 0.2 & SHA-256 Commitments
+│   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & Registry-Proxy
+│   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (reines Rust OPA/Rego)
+│   └── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
+├── policies/
+│   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket (CRA, BatterieVO, PPWR, GPSR, DE/AT/FR/IT)
 ├── schemas/
 │   └── cce-v0.1.schema.json          # Normatives JSON Schema (Draft 2020-12) für CCE v0.1
 ├── fixtures/
 │   ├── cce-v0.1-vectors.json         # 5 kanonische CCE v0.1 Referenz-Testvektoren
 │   └── benchmark-20-skus.json        # 20 reale Geizhals/Haym/Amazon Marktprodukte (IT/Elektronik)
-└── .github/workflows/ci.yml          # Reines Rust CI (fmt, clippy, test)
+└── .github/workflows/ci.yml          # Reines Rust CI (license-check, fmt, clippy, test)
 ```
 
 ### Geplante Erweiterung nach Stufenplan
-- **Phase 1:** `cradipa-cra`, `cradipa-dpp`, `cradipa-policy` (`regorus`), `cradipa-connectors` (CSV + erster Shop/WaWi-Connector), `cradipa-edge`, `web/passport-widget` (`<cradipa-passport>`).
+- **Phase 1b:** `cradipa-connectors` (CSV + erster Shop/WaWi-Connector), `cradipa-edge` (lokaler Daemon + SQLite-Vault), `web/passport-widget` (`<cradipa-passport>`).
 - **Phase 2:** `cradipa-crypto` (W3C VC / SD-JWT / BBS+), `cradipa-federation` (GTIN Compliance Commons), Shopware 6 / WooCommerce Adapter, CVE/OpenVEX/Safety-Gate-Monitoring.
 - **Phase 3:** `cradipa-zk` (`SP1` zkVM / `Noir`), WASM-Verifier, EU DPP Registry & EUBW Adapter.
 
