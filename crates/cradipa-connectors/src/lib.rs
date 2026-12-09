@@ -338,4 +338,19 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
         let items = adapter.fetch_envelopes().unwrap();
         assert_eq!(items.len(), 5);
     }
+
+    #[test]
+    fn rejects_malformed_csv_and_corrupted_gtin_without_panicking() {
+        let bad_gtin_csv = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country
+4023125030579;Manipulierte Pruefziffer;X1;distributor;Test GmbH;DE
+";
+        let err = CsvCatalogAdapter::from_csv(bad_gtin_csv, "https://id.cradipa.eu")
+            .fetch_envelopes()
+            .unwrap_err();
+        assert!(err.to_string().contains("Prüfziffer") || err.to_string().contains("Ungültige"));
+
+        let broken_json = JsonCatalogAdapter::from_json("{not valid json[[[");
+        assert!(broken_json.fetch_envelopes().is_err());
+    }
 }

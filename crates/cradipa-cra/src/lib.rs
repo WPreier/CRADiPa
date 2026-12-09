@@ -283,4 +283,21 @@ mod tests {
         assert_eq!(res.fixed_count, 1);
         assert_eq!(res.open_cves, vec!["CVE-2026-9999"]);
     }
+
+    #[test]
+    fn dogfoods_cradipa_own_cyclonedx_16_sbom_and_rejects_malformed_inputs() {
+        let own_sbom = include_str!("../../../sbom/cradipa-cyclonedx-1.6.json");
+        let summary = CycloneDxParser.parse_and_validate(own_sbom).unwrap();
+        assert!(
+            summary.bsi_tr03183_2_compliant,
+            "Eigene CRADiPa-SBOM verletzt BSI TR-03183-2: {:?}",
+            summary.missing_requirements
+        );
+        assert!(summary.component_count >= 50);
+        assert_eq!(summary.commitment_sha256.len(), 64);
+
+        // Adversarial Robustness: kaputtes JSON / falsches Format darf nicht panicken
+        assert!(CycloneDxParser.parse_and_validate("{broken").is_err());
+        assert!(OpenVexEvaluator.evaluate_vex("not-json").is_err());
+    }
 }

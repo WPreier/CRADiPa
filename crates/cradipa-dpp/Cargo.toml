@@ -12,6 +12,7 @@ cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
 qrcode = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

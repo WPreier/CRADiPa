@@ -831,3 +831,48 @@ pub trait ZkVerifierPort: Send + Sync {
     /// Verifiziert einen [`ZkProofEnvelope`] kryptografisch ohne Zugriff auf private Zeugen.
     fn verify_proof(&self, proof: &ZkProofEnvelope) -> Result<ZkVerificationReport, PortError>;
 }
+
+// ============================================================================
+// 9. EUBW / eIDAS-2.0 & DID Trust-Anchor-Auflösung (WP 3.3 / ADR-0014)
+// ============================================================================
+
+/// Vertrauensniveau eines kryptografischen Trust-Anchors gemäß eIDAS 2.0 / EUBW.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EidasAssuranceLevel {
+    /// Qualifiziertes elektronisches Unternehmenssiegel über EU Trusted List / EUBW (höchstes Niveau).
+    EubwQesealHigh,
+    /// Verifizierte Unternehmens-Domain via `did:web` (`/.well-known/did.json`).
+    DidWebVerified,
+    /// Selbst-adressierter öffentlicher Schlüssel (`did:key:ed25519:...`).
+    SelfAssertedDidKey,
+}
+
+/// Aufgelöster Trust-Anchor für einen Hersteller, Einführer oder eine Föderations-Node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustAnchorRecord {
+    /// Dezentrale Kennung (z. B. `did:web:avm.de` oder `did:eubw:at:fn123456a`).
+    pub did: String,
+    /// Juristischer Name des Unternehmens.
+    pub legal_name: String,
+    /// Sitzland (ISO-3166-1 Alpha-2).
+    pub country_iso2: String,
+    /// eIDAS-2.0-/Vertrauensstufe.
+    pub assurance_level: EidasAssuranceLevel,
+    /// Öffentlicher Ed25519-Schlüssel (64 Hex-Zeichen / 32 Bytes).
+    pub public_key_ed25519_hex: String,
+    /// Optionale Referenz auf EU Trusted List (LOTL) oder `/.well-known/did.json`.
+    pub trusted_list_uri: Option<String>,
+    /// Widerrufsstatus (`true` = Zertifikat/Siegel widerrufen -> Verifikation zwingend ablehnen!).
+    pub revoked: bool,
+}
+
+/// Austauschbarer Port zur Auflösung von EUBW-/eIDAS-2.0- und DID-Trust-Anchors
+/// (Statischer LOTL-Cache, `did:web`-Proxy oder produktive EU Trusted List API).
+pub trait TrustAnchorResolverPort: Send + Sync {
+    /// Kennung des Resolver-Adapters.
+    fn resolver_id(&self) -> &'static str;
+
+    /// Löst einen Trust-Anchor anhand seiner DID auf (`None`, wenn unbekannt).
+    fn resolve_anchor(&self, did: &str) -> Result<Option<TrustAnchorRecord>, PortError>;
+}

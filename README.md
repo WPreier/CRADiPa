@@ -29,27 +29,29 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.7.0)
-├── xtask/                            # Kompilierte Rust Build-, Lizenz- & Prüf-Automation (kein Shell/Python!)
+├── Cargo.toml                        # Rust Workspace Root (v0.8.0)
+├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
-│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0013)
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0014)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
 │   ├── cradipa-connectors/           # Austauschbare Katalog-Adapter (CSV/JTL-Ameise, CCE-JSON) hinter CatalogSource
-│   ├── cradipa-crypto/               # Stufe-1 Privacy-Adapter: Ed25519, SD-JWT (RFC 9901), Selective Disclosure & Merkle-Proofs
+│   ├── cradipa-crypto/               # Ed25519, SD-JWT (RFC 9901), Merkle-Proofs & EUBW/eIDAS-2.0/did:web Trust-Anchor-Resolver
 │   ├── cradipa-federation/           # Föderiertes GTIN Commons: In-Memory, JSON-File & SQLite WAL Adapter + HTTP-Sync
 │   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate + HTTP-Proxy + ENISA-SRP (24h/72h/14d)
 │   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24), WASM-fähiger Verifier & CLI cradipa-verify
 │   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
-│   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2), OpenVEX 0.2 & SHA-256 Commitments
-│   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & Registry-Proxy
+│   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2 + Dogfooding eigener SBOM), OpenVEX 0.2 & SHA-256 Commitments
+│   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & EN 18222 EU-DPP-Registry-Proxy
 │   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (19 EU-/Länder-Rego-Regeln)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, ZK, Monitoring, GS1-Resolver & MCP-Proxy
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, EUBW-Trust, ZK, Monitoring, GS1 & MCP
+├── sbom/
+│   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2) für CRADiPa selbst
 ├── docs/
 │   └── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
 ├── web/
-│   └── passport-widget/              # <cradipa-passport> Barrierefreies Web Component (WCAG 2.1 AA, Zero-Tracking) + demo.html
+│   └── passport-widget/              # <cradipa-passport> Web Component (WCAG 2.1 AA, 11 EU-Länder, Krypto/ZK-Tab, Zero-Tracking) + demo.html
 ├── policies/
 │   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket (CRA, BatterieVO, PPWR, GPSR, DE/AT/FR/IT)
 ├── schemas/
@@ -82,8 +84,11 @@ Voraussetzung: Aktuelle Rust-Toolchain (`rustc` / `cargo`).
 # Hinweis bei Google-Drive-Sync unter Windows: Target-Ordner außerhalb von Google Drive legen
 $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\cradipa-target"
 
-# Vollständiger Qualitäts-Check (fmt + clippy -D warnings + alle Tests inkl. 20-SKU-Benchmark)
+# Vollständiger Qualitäts-Check (license-check + fmt + clippy -D warnings + alle Tests inkl. 20-SKU & eigener SBOM)
 cargo xtask check
+
+# Eigene BSI-TR-03183-2 CycloneDX-1.6-SBOM reproduzierbar neu erzeugen
+cargo xtask sbom
 
 # Alternativ direkt mit Cargo
 cargo test --workspace

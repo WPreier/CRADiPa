@@ -14,7 +14,7 @@
 //! - `CRADIPA_RESOLVER_BASE_URL`: Basis-URL für GS1 Digital Links
 
 use cradipa_connectors::JsonCatalogAdapter;
-use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
+use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine, StaticTrustAnchorRegistry};
 use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
 use cradipa_edge::{EdgeServices, build_router};
 use cradipa_mcp::McpRouter;
@@ -22,8 +22,9 @@ use cradipa_monitor::EnisaSrpExporter;
 use cradipa_policy::RegorusPolicyEngine;
 use cradipa_ports::{
     AdvisoryFeedSource, AttestationPort, AttestationVerifier, CatalogSource, ComplianceVault,
-    DataCarrierEncoder, DppRegistryPort, IncidentReportExporter, PackagingCompliancePort,
-    PolicyEvaluator, ZkProverPort, ZkVerifierPort,
+    DataCarrierEncoder, DppRegistryPort, EidasAssuranceLevel, IncidentReportExporter,
+    PackagingCompliancePort, PolicyEvaluator, TrustAnchorRecord, TrustAnchorResolverPort,
+    ZkProverPort, ZkVerifierPort,
 };
 use cradipa_ppwr::LocalPpwrAdapter;
 use cradipa_vault::{InMemoryVault, JsonFileVault};
@@ -77,6 +78,21 @@ async fn main() {
     let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
     let issuer_did = env::var("CRADIPA_ISSUER_DID").ok();
     let issuer_key = Ed25519IssuerKey::from_seed(load_issuer_seed_from_env(), issuer_did);
+    let mut trust_registry = StaticTrustAnchorRegistry::default();
+    trust_registry.register(TrustAnchorRecord {
+        did: issuer_key.issuer_did().to_string(),
+        legal_name: "Local CRADiPa Edge Issuer".to_string(),
+        country_iso2: "EU".to_string(),
+        assurance_level: if issuer_key.issuer_did().starts_with("did:web:") {
+            EidasAssuranceLevel::DidWebVerified
+        } else {
+            EidasAssuranceLevel::SelfAssertedDidKey
+        },
+        public_key_ed25519_hex: issuer_key.public_key_hex(),
+        trusted_list_uri: None,
+        revoked: false,
+    });
+    let trust_anchor_resolver: Arc<dyn TrustAnchorResolverPort> = Arc::new(trust_registry);
     let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
     let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
     let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
@@ -99,6 +115,7 @@ async fn main() {
         registry,
         attestation_issuer,
         attestation_verifier,
+        trust_anchor_resolver,
         zk_prover,
         zk_verifier,
         advisory_feeds,

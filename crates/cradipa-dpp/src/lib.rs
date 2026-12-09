@@ -15,13 +15,15 @@
 //!   die produktive EU DPP Registry API (EN 18222)
 
 use cradipa_ports::{
-    CarrierFormat, DataCarrierEncoder, DppRegistryPort, PortError, RegistryLookupResult,
+    CarrierFormat, DataCarrierEncoder, DppRegistryPort, ExternalProxyPort, PortError,
+    RegistryLookupResult,
 };
 use cradipa_schema::{BatteryRegulationInfo, gtin};
 use qrcode::QrCode;
 use qrcode::render::{svg, unicode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Austauschbarer QR-Code-Adapter für EN 18220 (implementiert `DataCarrierEncoder`).
 #[derive(Debug, Default, Clone, Copy)]
@@ -168,6 +170,69 @@ impl DppRegistryPort for StaticDppRegistryProxy {
     }
 }
 
+/// Austauschbarer EU-DPP-Registry-Proxy gemäß CEN-CENELEC **EN 18222** (WP 3.3 / ADR-0014).
+///
+/// Kommuniziert strikt über den generischen [`ExternalProxyPort`] mit einem internen
+/// TLS-/mTLS-/OAuth2-Gateway zur offiziellen EU DPP Registry API (ESPR Art. 13).
+pub struct En18222RegistryProxy {
+    endpoint_label: String,
+    proxy: Arc<dyn ExternalProxyPort>,
+}
+
+impl En18222RegistryProxy {
+    /// Erstellt einen EN-18222-Adapter über einen beliebigen [`ExternalProxyPort`].
+    #[must_use]
+    pub fn new(endpoint_label: impl Into<String>, proxy: Arc<dyn ExternalProxyPort>) -> Self {
+        Self {
+            endpoint_label: endpoint_label.into(),
+            proxy,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct En18222ResponseDto {
+    eu_dpp_registry_uid: Option<String>,
+    #[serde(default = "default_active_status")]
+    status: String,
+}
+
+fn default_active_status() -> String {
+    "active".to_string()
+}
+
+impl DppRegistryPort for En18222RegistryProxy {
+    fn lookup_by_gtin(&self, gtin_code: &str) -> Result<RegistryLookupResult, PortError> {
+        gtin::validate_gtin(gtin_code).map_err(|err| PortError::InvalidInput {
+            port: "DppRegistryPort",
+            detail: err.to_string(),
+        })?;
+        let gtin14 = format!("{gtin_code:0>14}");
+        let operation = format!("/v1/passports/{gtin14}");
+
+        match self.proxy.invoke(&operation, &serde_json::json!({})) {
+            Ok(val) => {
+                let parsed: En18222ResponseDto =
+                    serde_json::from_value(val).map_err(|err| PortError::AdapterFailure {
+                        adapter: "en18222-registry-proxy".to_string(),
+                        detail: format!("Ungültiges EN-18222-Antwortformat: {err}"),
+                    })?;
+                Ok(RegistryLookupResult {
+                    eu_dpp_registry_uid: parsed.eu_dpp_registry_uid,
+                    status: parsed.status,
+                    source_endpoint: self.endpoint_label.clone(),
+                })
+            }
+            Err(PortError::NotFound(_)) => Ok(RegistryLookupResult {
+                eu_dpp_registry_uid: None,
+                status: "not_registered".to_string(),
+                source_endpoint: self.endpoint_label.clone(),
+            }),
+            Err(other) => Err(other),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +279,43 @@ mod tests {
         let check = assess_battery_compliance(&info);
         assert!(!check.dpp_mandatory_2027_02);
         assert_eq!(check.notes.len(), 1);
+    }
+
+    #[test]
+    fn resolves_eu_dpp_registry_via_en18222_proxy_port() {
+        struct MockEn18222Proxy;
+        impl ExternalProxyPort for MockEn18222Proxy {
+            fn service_name(&self) -> &'static str {
+                "mock-eu-dpp-registry"
+            }
+
+            fn invoke(
+                &self,
+                operation: &str,
+                _payload: &serde_json::Value,
+            ) -> Result<serde_json::Value, PortError> {
+                if operation == "/v1/passports/04023125030574" {
+                    Ok(serde_json::json!({
+                        "eu_dpp_registry_uid": "EU-DPP-2027-AVM-7690",
+                        "status": "active"
+                    }))
+                } else {
+                    Err(PortError::NotFound(operation.to_string()))
+                }
+            }
+        }
+
+        let proxy =
+            En18222RegistryProxy::new("eu-dpp-registry.europa.eu", Arc::new(MockEn18222Proxy));
+        let hit = proxy.lookup_by_gtin("4023125030574").unwrap();
+        assert_eq!(
+            hit.eu_dpp_registry_uid.as_deref(),
+            Some("EU-DPP-2027-AVM-7690")
+        );
+        assert_eq!(hit.status, "active");
+
+        let miss = proxy.lookup_by_gtin("4043619838691").unwrap();
+        assert!(miss.eu_dpp_registry_uid.is_none());
+        assert_eq!(miss.status, "not_registered");
     }
 }

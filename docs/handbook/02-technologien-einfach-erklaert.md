@@ -231,10 +231,22 @@ Genau dafür gibt es **`crates/cradipa-zk`** (`ADR-0013`):
 
 ---
 
+## 9c. EU-DPP-Registry (EN 18222), EUBW-Trust-Anchors & eigene SBOM („Dogfooding")
+
+### Die Schulklassen-Erklärung: „Das amtliche Siegelbuch & der eigene TÜV-Stempel"
+1. **Woher weiß ein Prüfer, dass ein digitaler Stempel wirklich von Hersteller AVM stammt? (EUBW / eIDAS 2.0 & `did:web`):**
+   Eine digitale Unterschrift beweist nur: *„Jemand mit Schlüssel X hat unterschrieben."* Um zu wissen, dass Schlüssel X wirklich der **AVM GmbH** gehört (und nicht widerrufen wurde!), schlägt CRADiPa über den austauschbaren Port `TrustAnchorResolverPort` im **EU-Siegelbuch** (*EU Trusted List / European Business Wallet*) oder unter `https://avm.de/.well-known/did.json` nach. Ist ein Zertifikat widerrufen (`revoked: true`), lehnt CRADiPa den Nachweis sofort ab.
+2. **Das offizielle EU-Produktpass-Register (EN 18222):**
+   Über `En18222RegistryProxy` kann CRADiPa jede GTIN-14 direkt gegen die künftige EU-DPP-Registry-API prüfen – sauber getrennt hinter `ExternalProxyPort`.
+3. **Eigene CRADiPa-SBOM (Dogfooding):**
+   Wer anderen Unternehmen hilft, CRA-konforme Software-Stücklisten (SBOMs) zu prüfen, sollte selbst mit gutem Beispiel vorangehen! Deshalb erzeugt `cargo xtask sbom` (reines Rust, kein Skript!) automatisch eine reproduzierbare **CycloneDX-1.6-SBOM** von CRADiPa selbst (`sbom/cradipa-cyclonedx-1.6.json`, 132 Komponenten inkl. SHA-256 Hashes) – und CRADiPas eigener CRA-Validator prüft bei jedem Testlauf, ob CRADiPas eigene SBOM BSI-TR-03183-2-konform ist!
+
+---
+
 ## 10. Entwicklungs- & Qualitätswerkzeuge einfach erklärt (Git, GitHub, CI/CD, SemVer & Apache 2.0)
 
 Für Leser außerhalb der Softwareentwicklung (z. B. kaufmännische Projektleitung oder Fördergutachter) erklären wir kurz die eingesetzten Qualitäts- und Nachvollziehbarkeits-Werkzeuge:
 - **Git & GitHub (Das lückenlose Bautagebuch):** Jede einzelne Änderung am Plan oder am Programmcode wird mit genauem Zeitstempel, Autor, Begründung und Prüfsumme (Commit-Hash) gespeichert. Nichts verschwindet spurlos – auch Fehler und deren Behebung bleiben für immer nachvollziehbar.
-- **Semantic Versioning (`v0.1.0` -> `v0.7.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
-- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 38 lokalen bzw. 40 CI-Tests inkl. der echten SQLite-Datenbanken (`SqliteVault` & `SqliteCommonsNode`)? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
+- **Semantic Versioning (`v0.1.0` -> `v0.8.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
+- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 43 lokalen bzw. 45 CI-Tests inkl. `SqliteVault`, `SqliteCommonsNode`, Security-Härtung und eigener CycloneDX-1.6-SBOM? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
 - **Apache License 2.0:** Eine weltweit anerkannte, wirtschaftsfreundliche Open-Source-Lizenz. Jeder darf den Code frei nutzen, prüfen, verbessern und einsetzen – unter Wahrung der Urheberrechts- und Lizenzhinweise sowie mit integriertem Patentschutz.

@@ -26,6 +26,7 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cradipa_connectors::CsvCatalogAdapter;
+use cradipa_crypto::verify_sd_jwt_with_trust_anchor;
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_monitor::scan_vault_against_feeds;
 use cradipa_ports::{
@@ -34,7 +35,7 @@ use cradipa_ports::{
     EprShipmentRecord, EvaluationContext, IncidentReportExporter, PackagingCompliancePort,
     PolicyEvaluator, PpwrBatchProofWitness, PublicCraSummary, PublicDppSummary, PublicGpsrSummary,
     PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness, SecurityOrSafetyAlert,
-    ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
+    TrustAnchorResolverPort, ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
 };
 use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,8 @@ pub struct EdgeServices {
     pub attestation_issuer: Arc<dyn AttestationPort>,
     /// Austauschbarer Attestierungs-Verifier.
     pub attestation_verifier: Arc<dyn AttestationVerifier>,
+    /// Austauschbarer EUBW-/eIDAS-2.0-/DID-Trust-Anchor-Resolver.
+    pub trust_anchor_resolver: Arc<dyn TrustAnchorResolverPort>,
     /// Austauschbarer ZK-/Privacy-Prover (Stufe 2a Commit-and-Attest <-> Stufe 2b SP1 / Noir).
     pub zk_prover: Arc<dyn ZkProverPort>,
     /// Austauschbarer ZK-/Privacy-Verifier.
@@ -95,6 +98,14 @@ pub fn build_router(services: EdgeServices) -> Router {
             "/api/v1/verify/attestation",
             post(handle_verify_attestation),
         )
+        .route(
+            "/api/v1/verify/attestation/trusted",
+            post(handle_verify_attestation_trusted),
+        )
+        .route(
+            "/api/v1/trust/resolve/{did}",
+            get(handle_resolve_trust_anchor),
+        )
         .route("/api/v1/zk/prove/sbom-vex", post(handle_zk_prove_sbom_vex))
         .route(
             "/api/v1/zk/prove/ppwr-batch",
@@ -124,6 +135,7 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
             "vault": svc.vault.backend_id(),
             "policy": svc.policy.engine_id(),
             "attestation": svc.attestation_issuer.backend_id(),
+            "trust_anchor_resolver": svc.trust_anchor_resolver.resolver_id(),
             "zk_prover": svc.zk_prover.backend_id(),
             "zk_verifier": svc.zk_verifier.backend_id(),
             "incident_exporter": svc.incident_exporter.exporter_id(),
@@ -456,6 +468,36 @@ async fn handle_verify_attestation(
     Ok(Json(serde_json::to_value(verified).map_err(internal_err)?))
 }
 
+async fn handle_verify_attestation_trusted(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<VerifyAttestationRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (verified, trust_anchor) =
+        verify_sd_jwt_with_trust_anchor(&req.token, svc.trust_anchor_resolver.as_ref())
+            .map_err(bad_request_err)?;
+    Ok(Json(json!({
+        "verified": verified,
+        "trust_anchor": trust_anchor
+    })))
+}
+
+async fn handle_resolve_trust_anchor(
+    State(svc): State<EdgeServices>,
+    Path(did): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let anchor = svc
+        .trust_anchor_resolver
+        .resolve_anchor(&did)
+        .map_err(bad_request_err)?;
+    match anchor {
+        Some(record) => Ok(Json(serde_json::to_value(record).map_err(internal_err)?)),
+        None => Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Trust-Anchor '{did}' nicht bekannt") })),
+        )),
+    }
+}
+
 async fn handle_monitoring_scan(
     State(svc): State<EdgeServices>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -728,10 +770,11 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine};
+    use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine, StaticTrustAnchorRegistry};
     use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
     use cradipa_monitor::{EnisaSrpExporter, StaticFeedAdapter};
     use cradipa_policy::RegorusPolicyEngine;
+    use cradipa_ports::{EidasAssuranceLevel, TrustAnchorRecord};
     use cradipa_ppwr::LocalPpwrAdapter;
     use cradipa_vault::InMemoryVault;
     use cradipa_zk::CommitAndAttestZkBackend;
@@ -746,6 +789,17 @@ mod tests {
         let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
         let issuer_key =
             Ed25519IssuerKey::from_seed([42u8; 32], Some("did:web:test-shop.eu".to_string()));
+        let mut trust_registry = StaticTrustAnchorRegistry::default();
+        trust_registry.register(TrustAnchorRecord {
+            did: issuer_key.issuer_did().to_string(),
+            legal_name: "Test Shop EU GmbH".to_string(),
+            country_iso2: "AT".to_string(),
+            assurance_level: EidasAssuranceLevel::EubwQesealHigh,
+            public_key_ed25519_hex: issuer_key.public_key_hex(),
+            trusted_list_uri: Some("https://eidas.ec.europa.eu/efda/tl-browser/".to_string()),
+            revoked: false,
+        });
+        let trust_anchor_resolver: Arc<dyn TrustAnchorResolverPort> = Arc::new(trust_registry);
         let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
         let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
         let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
@@ -782,6 +836,7 @@ mod tests {
             registry,
             attestation_issuer,
             attestation_verifier,
+            trust_anchor_resolver,
             zk_prover,
             zk_verifier,
             advisory_feeds,
@@ -1045,5 +1100,25 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
             .unwrap();
         let verify_json: Value = serde_json::from_slice(&verify_bytes).unwrap();
         assert_eq!(verify_json["valid"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn resolves_eubw_trust_anchor_over_edge_http_api() {
+        let app = test_app();
+        let resp = app
+            .oneshot(
+                Request::get("/api/v1/trust/resolve/did:web:test-shop.eu")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["assurance_level"], json!("eubw_qeseal_high"));
+        assert_eq!(body["legal_name"], json!("Test Shop EU GmbH"));
     }
 }

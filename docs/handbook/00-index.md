@@ -7,7 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa Gesamthandbuch & Technik-Kompendium
 
-> **Version:** `v0.7.0` · **Stand:** 09. Dezember 2026 · **Lizenz:** Apache License 2.0  
+> **Version:** `v0.8.0` · **Stand:** 09. Dezember 2026 · **Lizenz:** Apache License 2.0  
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Willkommen im vollständigen, menschenlesbaren Handbuch zur Open-Source-Software **CRADiPa** (**C**yber **R**esilience **A**ct + **Di**gitaler Produkt**pa**ss + **PPWR**).
@@ -34,4 +34,4 @@ Dieses Handbuch verfolgt ein bewusstes Ziel: **Jeder interessierte Mensch** – 
 
 Planung und Implementierung sind gemäß **ADR-0007** sauber getrennt:
 - **Dieses Repository (`WPreier/CRADiPa`, Public, Apache 2.0):** Enthält den kompletten Quellcode, die automatisierten Tests, die GitHub Actions CI, die JSON-Schemas, die 20-SKU-Testdaten und dieses Software-Handbuch.
-- **Planungs-Repository (`WPreier/CRADiPa-Plan`, Privat):** Enthält die ausführlichen regulatorischen Dossiers (`docs/01`–`docs/08`), das **Förderantrags- & Innovations-Dossier (`docs/09-funding-and-innovation-dossier.md`)**, alle 13 Architekturentscheidungen (**`ADR-0001`–`ADR-0013`**), die **20-SKU-Geizhals-Studie**, das **Fehler- & Behebungsprotokoll (`ERR-0001`–`ERR-0005`)**, das **Aktionsprotokoll (`ACT-0001`–`ACT-0008`)** sowie die **vollständige, zeitgestempelte Projekt- & Gesprächschronik (`docs/logs/project-chronicle-and-qa.md`)**.
+- **Planungs-Repository (`WPreier/CRADiPa-Plan`, Privat):** Enthält die ausführlichen regulatorischen Dossiers (`docs/01`–`docs/08`), das **Förderantrags- & Innovations-Dossier (`docs/09-funding-and-innovation-dossier.md`)**, alle 14 Architekturentscheidungen (**`ADR-0001`–`ADR-0014`**), die **20-SKU-Geizhals-Studie**, das **Fehler- & Behebungsprotokoll (`ERR-0001`–`ERR-0005`)**, das **Aktionsprotokoll (`ACT-0001`–`ACT-0009`)** sowie die **vollständige, zeitgestempelte Projekt- & Gesprächschronik (`docs/logs/project-chronicle-and-qa.md`)**.

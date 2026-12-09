@@ -9,6 +9,21 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.8.0] - 2026-12-09
+
+### Hinzugefügt
+- **WP 3.3 – EU DPP Registry API (EN 18222) & EUBW/eIDAS-2.0-Trust-Anchor-Brücke (ADR-0014 / `#17`):**
+  - Neuer Port **`TrustAnchorResolverPort`** (`EidasAssuranceLevel`, `TrustAnchorRecord`) in `crates/cradipa-ports`.
+  - **`En18222RegistryProxy`** in `crates/cradipa-dpp` über `ExternalProxyPort` für GTIN-14-Abfragen gegen das EU DPP Registry (`/v1/passports/{gtin14}`).
+  - **`StaticTrustAnchorRegistry`** (EU Trusted List / LOTL + `did:key`-Selbstauflösung), **`DidWebTrustAnchorProxy`** (`/.well-known/did.json` über `ExternalProxyPort`) und **`verify_sd_jwt_with_trust_anchor`** (inkl. Widerrufsprüfung `revoked == false`) in `crates/cradipa-crypto`.
+  - Neue `cradipa-edge`-Endpunkte `GET /api/v1/trust/resolve/{did}` und `POST /api/v1/verify/attestation/trusted`.
+- **WP 4.2 – Security-Härtung & eigene CRADiPa-SBOM (ADR-0014 / `#20`):**
+  - Neuer reiner Rust-Task **`cargo xtask sbom`**: Erzeugt deterministisch `sbom/cradipa-cyclonedx-1.6.json` (132 Komponenten, PURLs + SHA-256 Hashes) direkt aus `Cargo.lock` – eingebunden in GitHub Actions CI.
+  - **Dogfooding-Test** in `crates/cradipa-cra`: CRADiPa validiert seine eigene CycloneDX-1.6-SBOM automatisch gegen BSI TR-03183-2.
+  - **Adversarial Parser- & Krypto-Tests** in `cradipa-crypto` (`alg=none` Angriff, abgeschnittene Signatur, widerrufener EUBW-Anchor), `cradipa-connectors` (manipulierte GTIN/CSV/JSON) und `cradipa-cra`.
+- **Storefront-Widget `<cradipa-passport>` & `demo.html`:**
+  - Interaktive Länderauswahl für alle **11 EU-Märkte** (`DE`, `AT`, `FR`, `IT`, `ES`, `NL`, `BE`, `PL`, `SE`, `DK`, `GR`) und neuer barrierefreier (WCAG 2.1 AA) **„Krypto & ZK"-Prüf-Tab** (Live-API-Verifikation & Offline-Inspektor im Browser).
+
 ## [0.7.0] - 2026-12-09
 
 ### Hinzugefügt

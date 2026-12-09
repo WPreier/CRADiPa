@@ -24,6 +24,8 @@ export class CradipaPassportElement extends HTMLElement {
     this._data = null;
     this._error = null;
     this._loading = false;
+    this._verifyInput = "";
+    this._verifyOutput = null;
   }
 
   connectedCallback() {
@@ -158,7 +160,7 @@ export class CradipaPassportElement extends HTMLElement {
       dt { font-weight: 600; color: var(--muted); }
       dd { margin: 0; }
       ul { margin: 0.4rem 0 0; padding-left: 1.15rem; }
-      .country-bar { display: flex; gap: 0.35rem; align-items: center; margin-top: 0.6rem; font-size: 0.8rem; }
+      .country-bar { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-top: 0.6rem; font-size: 0.8rem; }
       .country-btn {
         border: 1px solid var(--border);
         background: #fff;
@@ -168,6 +170,37 @@ export class CradipaPassportElement extends HTMLElement {
         font-size: 0.78rem;
       }
       .country-btn[aria-pressed="true"] { background: #14181f; color: #fff; border-color: #14181f; }
+      .verify-box { margin-top: 0.75rem; display: grid; gap: 0.5rem; }
+      .verify-textarea {
+        width: 100%;
+        min-height: 78px;
+        box-sizing: border-box;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 0.78rem;
+        padding: 0.45rem;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+      }
+      .verify-btn {
+        justify-self: start;
+        border: 1px solid var(--accent);
+        background: var(--accent);
+        color: #fff;
+        padding: 0.38rem 0.75rem;
+        border-radius: 6px;
+        font-size: 0.82rem;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .verify-result {
+        background: #f6f8fa;
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 0.55rem 0.7rem;
+        font-size: 0.8rem;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
       .footer { margin-top: 0.8rem; padding-top: 0.55rem; border-top: 1px solid var(--border); font-size: 0.75rem; color: var(--muted); }
       @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
     `;
@@ -201,6 +234,7 @@ export class CradipaPassportElement extends HTMLElement {
       { id: "cra", label: "Cybersicherheit (CRA)" },
       { id: "ppwr", label: "Verpackung (PPWR)" },
       { id: "gpsr", label: "Sicherheit (GPSR)" },
+      { id: "verify", label: "Krypto & ZK" },
     ];
 
     const panelHtml = this._renderPanel(d);
@@ -257,6 +291,94 @@ export class CradipaPassportElement extends HTMLElement {
         }
       });
     });
+
+    const verifyBtn = this.shadowRoot.querySelector("#cradipa-verify-btn");
+    const verifyArea = this.shadowRoot.querySelector("#cradipa-verify-input");
+    if (verifyArea) {
+      verifyArea.addEventListener("input", () => {
+        this._verifyInput = verifyArea.value;
+      });
+    }
+    if (verifyBtn) {
+      verifyBtn.addEventListener("click", () => void this._runBrowserVerify());
+    }
+  }
+
+  async _runBrowserVerify() {
+    const raw = (this._verifyInput || "").trim();
+    if (!raw) {
+      this._verifyOutput = "Bitte zuerst ein SD-JWT-Attestat oder ein ZkProofEnvelope-JSON einfügen.";
+      this._render();
+      return;
+    }
+
+    const apiBase = (this.getAttribute("api-base") || "").replace(/\/+$/, "");
+    const isJsonProof = raw.startsWith("{");
+
+    if (apiBase) {
+      try {
+        const endpoint = isJsonProof
+          ? `${apiBase}/api/v1/zk/verify`
+          : `${apiBase}/api/v1/verify/attestation/trusted`;
+        const body = isJsonProof ? raw : JSON.stringify({ token: raw });
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body,
+        });
+        const parsed = await res.json();
+        this._verifyOutput = JSON.stringify(parsed, null, 2);
+      } catch (err) {
+        this._verifyOutput = `Live-Prüfung fehlgeschlagen (${err.message}).`;
+      }
+      this._render();
+      return;
+    }
+
+    // Offline-Strukturprüfung direkt im Browser (ohne Server, Zero-Tracking)
+    try {
+      if (isJsonProof) {
+        const env = JSON.parse(raw);
+        this._verifyOutput = JSON.stringify(
+          {
+            mode: "offline-browser-inspector",
+            proof_system: env.proof_system || "unbekannt",
+            circuit: env.circuit || "unbekannt",
+            issuer_did: env.issuer_did || "unbekannt",
+            program_vkey_sha256: env.program_vkey_sha256 || null,
+            public_outputs: env.public_outputs || null,
+            note: "Für kryptografische Ed25519/ZK-Signaturprüfung api-base auf cradipa-edge setzen oder CLI cradipa-verify nutzen.",
+          },
+          null,
+          2
+        );
+      } else {
+        const parts = raw.split("~").filter(Boolean);
+        const jwtSegs = (parts[0] || "").split(".");
+        if (jwtSegs.length !== 3) {
+          throw new Error("Kein gültiges RFC-9901-SD-JWT-Format");
+        }
+        const payload = JSON.parse(decodeBase64Url(jwtSegs[1]));
+        const disclosures = parts.slice(1).map((d) => JSON.parse(decodeBase64Url(d)));
+        this._verifyOutput = JSON.stringify(
+          {
+            mode: "offline-sd-jwt-inspector",
+            issuer_did: payload.iss,
+            gtin: payload.gtin,
+            overall: payload.overall,
+            policy_pack_version: payload.policy_pack_version,
+            disclosed_claims: Object.fromEntries(disclosures.map(([, k, v]) => [k, v])),
+            total_sd_hashes: (payload._sd || []).length,
+            note: "Für Signatur- & EUBW-Trust-Anchor-Prüfung api-base setzen oder CLI cradipa-verify nutzen.",
+          },
+          null,
+          2
+        );
+      }
+    } catch (err) {
+      this._verifyOutput = `Ungültige Eingabe (${err.message}).`;
+    }
+    this._render();
   }
 
   _renderPanel(d) {
@@ -302,7 +424,7 @@ export class CradipaPassportElement extends HTMLElement {
       const label =
         d.ppwr.country_sorting_label ||
         "Kein spezifischer Länder-Sortierhinweis hinterlegt – kommunale Trennvorgaben beachten.";
-      const countries = ["DE", "AT", "FR", "IT"];
+      const countries = ["DE", "AT", "FR", "IT", "ES", "NL", "BE", "PL", "SE", "DK", "GR"];
       return `
         <dl>
           <dt>Materialcodes</dt><dd>${esc(codes)}</dd>
@@ -316,6 +438,22 @@ export class CradipaPassportElement extends HTMLElement {
                 aria-pressed="${d.country_iso2 === c}">${c}</button>`
             )
             .join("")}
+        </div>
+      `;
+    }
+
+    if (this._activeTab === "verify") {
+      return `
+        <dl>
+          <dt>Policy-Engine</dt><dd><code>${esc(d.policy_decision?.engine_id || "regorus")}</code> (${esc(d.policy_decision?.policy_pack_version || "eu-core")})</dd>
+          <dt>SBOM-Commitment</dt><dd><code>${esc(d.cra.sbom_commitment_sha256 || "Kein SBOM-Hash hinterlegt")}</code></dd>
+          <dt>Prüf-Modus</dt><dd>${this.getAttribute("api-base") ? "Live-Verifikation über Edge-API & EUBW-Trust-Anchor" : "Offline-Inspektor (Browser)"}</dd>
+        </dl>
+        <div class="verify-box">
+          <label for="cradipa-verify-input"><strong>SD-JWT-Attestat oder ZkProofEnvelope (JSON) prüfen:</strong></label>
+          <textarea id="cradipa-verify-input" class="verify-textarea" placeholder="SD-JWT (eyJ...~...) oder ZkProofEnvelope JSON hier einfügen...">${esc(this._verifyInput)}</textarea>
+          <button id="cradipa-verify-btn" class="verify-btn" type="button">Attestat / ZK-Beweis prüfen</button>
+          ${this._verifyOutput ? `<pre class="verify-result" role="status">${esc(this._verifyOutput)}</pre>` : ""}
         </div>
       `;
     }
@@ -349,6 +487,13 @@ function esc(value) {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function decodeBase64Url(input) {
+  const padded = input.replaceAll("-", "+").replaceAll("_", "/");
+  const mod = padded.length % 4;
+  const normalized = mod ? padded + "=".repeat(4 - mod) : padded;
+  return atob(normalized);
 }
 
 if (!customElements.get("cradipa-passport")) {

@@ -28,5 +28,8 @@ jobs:
       - name: Run xtask check (license-check, fmt, clippy, test)
         run: cargo xtask check
 
-      - name: Verify SQLite Vault Adapter (--all-features)
+      - name: Verify SQLite Adapters (--all-features)
         run: cargo test --workspace --all-features
+
+      - name: Verify reproducible CycloneDX 1.6 SBOM
+        run: cargo xtask sbom

@@ -24,8 +24,8 @@ pub mod merkle;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cradipa_ports::{
-    AttestationPort, AttestationVerifier, PolicyDecision, PortError, TrafficLight,
-    VerifiedAttestation,
+    AttestationPort, AttestationVerifier, EidasAssuranceLevel, ExternalProxyPort, PolicyDecision,
+    PortError, TrafficLight, TrustAnchorRecord, TrustAnchorResolverPort, VerifiedAttestation,
 };
 use cradipa_schema::ComplianceEnvelope;
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
@@ -33,6 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Kanonischer Verifiable-Credential-Typ (SD-JWT VC `vct`) für CRADiPa-Attestate.
 pub const CRADIPA_VCT_V01: &str = "https://cradipa.eu/credentials/compliance-attestation/v0.1";
@@ -496,6 +497,172 @@ fn invalid_verify(detail: String) -> PortError {
     }
 }
 
+// ============================================================================
+// EUBW / eIDAS-2.0 & DID Trust-Anchor-Brücke (WP 3.3 / ADR-0014)
+// ============================================================================
+
+/// Statischer EU-Trusted-List- / LOTL-Adapter hinter [`TrustAnchorResolverPort`].
+///
+/// Löst registrierte `did:eubw:...` / `did:web:...`-Trust-Anchors deterministisch auf und
+/// unterstützt zusätzlich die automatische Selbst-Auflösung für `did:key:ed25519:<64-hex>`.
+#[derive(Debug, Default, Clone)]
+pub struct StaticTrustAnchorRegistry {
+    anchors: BTreeMap<String, TrustAnchorRecord>,
+}
+
+impl StaticTrustAnchorRegistry {
+    /// Fügt einen Trust-Anchor (z. B. aus EU Trusted List / EUBW) hinzu.
+    pub fn register(&mut self, record: TrustAnchorRecord) {
+        self.anchors.insert(record.did.clone(), record);
+    }
+}
+
+impl TrustAnchorResolverPort for StaticTrustAnchorRegistry {
+    fn resolver_id(&self) -> &'static str {
+        "static-eu-trusted-list"
+    }
+
+    fn resolve_anchor(&self, did: &str) -> Result<Option<TrustAnchorRecord>, PortError> {
+        if let Some(record) = self.anchors.get(did) {
+            return Ok(Some(record.clone()));
+        }
+        if let Some(hex_key) = did.strip_prefix("did:key:ed25519:")
+            && hex_key.len() == 64
+        {
+            return Ok(Some(TrustAnchorRecord {
+                did: did.to_string(),
+                legal_name: "Self-Asserted Ed25519 Key".to_string(),
+                country_iso2: "EU".to_string(),
+                assurance_level: EidasAssuranceLevel::SelfAssertedDidKey,
+                public_key_ed25519_hex: hex_key.to_string(),
+                trusted_list_uri: None,
+                revoked: false,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+/// Austauschbarer `did:web` / EUBW-Resolver-Proxy über jeden beliebigen [`ExternalProxyPort`].
+///
+/// Übersetzt `did:web:<domain>` gemäß W3C-Spezifikation auf `/.well-known/did.json` und
+/// extrahiert Ed25519-Public-Key, eIDAS-Assurance-Level und Widerrufsstatus.
+pub struct DidWebTrustAnchorProxy {
+    proxy: Arc<dyn ExternalProxyPort>,
+}
+
+impl DidWebTrustAnchorProxy {
+    /// Erstellt einen `did:web`-Proxy-Resolver.
+    #[must_use]
+    pub fn new(proxy: Arc<dyn ExternalProxyPort>) -> Self {
+        Self { proxy }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct DidWebDocumentDto {
+    id: String,
+    legal_name: String,
+    country_iso2: String,
+    #[serde(default = "default_did_web_level")]
+    assurance_level: EidasAssuranceLevel,
+    public_key_ed25519_hex: String,
+    trusted_list_uri: Option<String>,
+    #[serde(default)]
+    revoked: bool,
+}
+
+fn default_did_web_level() -> EidasAssuranceLevel {
+    EidasAssuranceLevel::DidWebVerified
+}
+
+impl TrustAnchorResolverPort for DidWebTrustAnchorProxy {
+    fn resolver_id(&self) -> &'static str {
+        "did-web-eubw-proxy"
+    }
+
+    fn resolve_anchor(&self, did: &str) -> Result<Option<TrustAnchorRecord>, PortError> {
+        let Some(domain) = did.strip_prefix("did:web:") else {
+            return Ok(None);
+        };
+        if domain.is_empty() || domain.contains('/') || domain.contains("..") {
+            return Err(PortError::InvalidInput {
+                port: "TrustAnchorResolverPort",
+                detail: format!("Ungültige did:web-Domain '{did}'"),
+            });
+        }
+        let operation = format!("/{domain}/.well-known/did.json");
+        match self.proxy.invoke(&operation, &json!({ "did": did })) {
+            Ok(val) => {
+                let doc: DidWebDocumentDto =
+                    serde_json::from_value(val).map_err(|err| PortError::AdapterFailure {
+                        adapter: self.resolver_id().to_string(),
+                        detail: format!("Ungültiges DID-Dokument: {err}"),
+                    })?;
+                if doc.id != did {
+                    return Err(PortError::InvalidInput {
+                        port: "TrustAnchorResolverPort",
+                        detail: format!(
+                            "DID-Dokument-ID '{}' stimmt nicht mit angefragter DID '{did}' überein",
+                            doc.id
+                        ),
+                    });
+                }
+                Ok(Some(TrustAnchorRecord {
+                    did: doc.id,
+                    legal_name: doc.legal_name,
+                    country_iso2: doc.country_iso2,
+                    assurance_level: doc.assurance_level,
+                    public_key_ed25519_hex: doc.public_key_ed25519_hex,
+                    trusted_list_uri: doc.trusted_list_uri,
+                    revoked: doc.revoked,
+                }))
+            }
+            Err(PortError::NotFound(_)) => Ok(None),
+            Err(other) => Err(other),
+        }
+    }
+}
+
+/// Extrahiert die Aussteller-DID (`iss`) aus einem SD-JWT, löst den zugehörigen Trust-Anchor
+/// über [`TrustAnchorResolverPort`] auf, prüft den Widerrufsstatus und verifiziert das SD-JWT.
+pub fn verify_sd_jwt_with_trust_anchor(
+    sd_jwt_token: &str,
+    resolver: &dyn TrustAnchorResolverPort,
+) -> Result<(VerifiedAttestation, TrustAnchorRecord), PortError> {
+    let jwt_part = sd_jwt_token
+        .split('~')
+        .next()
+        .ok_or_else(|| invalid_verify("Leeres SD-JWT".to_string()))?;
+    let mut parts = jwt_part.split('.');
+    let _hdr = parts
+        .next()
+        .ok_or_else(|| invalid_verify("JWT-Header fehlt".to_string()))?;
+    let payload_b64 = parts
+        .next()
+        .ok_or_else(|| invalid_verify("JWT-Payload fehlt".to_string()))?;
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|err| invalid_verify(format!("Ungültige Base64url-Payload: {err}")))?;
+    let payload: SdJwtPayload = serde_json::from_slice(&payload_bytes)
+        .map_err(|err| invalid_verify(format!("Ungültiges SD-JWT-Payload-JSON: {err}")))?;
+
+    let anchor = resolver.resolve_anchor(&payload.iss)?.ok_or_else(|| {
+        PortError::NotFound(format!("Unbekannter Trust-Anchor '{}'", payload.iss))
+    })?;
+
+    if anchor.revoked {
+        return Err(invalid_verify(format!(
+            "Trust-Anchor '{}' ist widerrufen (EUBW/LOTL-Revocation)",
+            anchor.did
+        )));
+    }
+
+    let verifier = SdJwtVerifier::from_public_key_hex(&anchor.public_key_ed25519_hex)?;
+    let outcome = verifier.verify_attestation(sd_jwt_token)?;
+    Ok((outcome, anchor))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -569,5 +736,96 @@ mod tests {
         let fake_disc = URL_SAFE_NO_PAD.encode(br#"["salt","ce_marked",false]"#);
         let tampered = format!("{token}{fake_disc}~");
         assert!(issuer.verifier().verify_attestation(&tampered).is_err());
+    }
+
+    #[test]
+    fn resolves_eubw_and_did_web_trust_anchors_and_rejects_revoked_and_alg_none() {
+        struct MockDidWebProxy(String);
+        impl ExternalProxyPort for MockDidWebProxy {
+            fn service_name(&self) -> &'static str {
+                "mock-did-web"
+            }
+
+            fn invoke(&self, operation: &str, _payload: &Value) -> Result<Value, PortError> {
+                if operation == "/avm.de/.well-known/did.json" {
+                    Ok(json!({
+                        "id": "did:web:avm.de",
+                        "legal_name": "AVM GmbH",
+                        "country_iso2": "DE",
+                        "assurance_level": "did_web_verified",
+                        "public_key_ed25519_hex": self.0,
+                        "revoked": false
+                    }))
+                } else {
+                    Err(PortError::NotFound(operation.to_string()))
+                }
+            }
+        }
+
+        let key = Ed25519IssuerKey::from_seed([55u8; 32], Some("did:web:avm.de".to_string()));
+        let pub_hex = key.public_key_hex();
+        let issuer = SdJwtAttestationEngine::new(key);
+        let token = issuer
+            .issue_public_attestation(&sample_envelope(), &sample_decision(), None)
+            .unwrap();
+
+        // 1. Positivfall: EUBW QESeal Trust-Anchor im StaticTrustAnchorRegistry
+        let mut registry = StaticTrustAnchorRegistry::default();
+        registry.register(TrustAnchorRecord {
+            did: "did:web:avm.de".to_string(),
+            legal_name: "AVM GmbH".to_string(),
+            country_iso2: "DE".to_string(),
+            assurance_level: EidasAssuranceLevel::EubwQesealHigh,
+            public_key_ed25519_hex: pub_hex.clone(),
+            trusted_list_uri: Some("https://eidas.ec.europa.eu/efda/tl-browser/".to_string()),
+            revoked: false,
+        });
+
+        let (verified, anchor) = verify_sd_jwt_with_trust_anchor(&token, &registry).unwrap();
+        assert!(verified.valid);
+        assert_eq!(anchor.assurance_level, EidasAssuranceLevel::EubwQesealHigh);
+
+        // 2. Widerrufener Trust-Anchor muss zwingend abgelehnt werden!
+        let mut revoked_registry = StaticTrustAnchorRegistry::default();
+        revoked_registry.register(TrustAnchorRecord {
+            did: "did:web:avm.de".to_string(),
+            legal_name: "AVM GmbH".to_string(),
+            country_iso2: "DE".to_string(),
+            assurance_level: EidasAssuranceLevel::EubwQesealHigh,
+            public_key_ed25519_hex: pub_hex.clone(),
+            trusted_list_uri: None,
+            revoked: true,
+        });
+        assert!(verify_sd_jwt_with_trust_anchor(&token, &revoked_registry).is_err());
+
+        // 3. did:web Proxy-Auflösung über ExternalProxyPort
+        let proxy_resolver = DidWebTrustAnchorProxy::new(Arc::new(MockDidWebProxy(pub_hex)));
+        let (proxy_verified, proxy_anchor) =
+            verify_sd_jwt_with_trust_anchor(&token, &proxy_resolver).unwrap();
+        assert!(proxy_verified.valid);
+        assert_eq!(
+            proxy_anchor.assurance_level,
+            EidasAssuranceLevel::DidWebVerified
+        );
+
+        // 4. Adversarial Security Hardening: alg=none Attacke & abgeschnittene Signatur
+        let alg_none_header =
+            URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"dc+sd-jwt","kid":"did:web:avm.de"}"#);
+        let jwt_parts: Vec<&str> = token.split('~').next().unwrap().split('.').collect();
+        let forged_alg_none = format!("{alg_none_header}.{}.~", jwt_parts[1]);
+        assert!(
+            issuer
+                .verifier()
+                .verify_attestation(&forged_alg_none)
+                .is_err()
+        );
+
+        let truncated_sig = format!("{}.{}.AAAA~", jwt_parts[0], jwt_parts[1]);
+        assert!(
+            issuer
+                .verifier()
+                .verify_attestation(&truncated_sig)
+                .is_err()
+        );
     }
 }

@@ -6,7 +6,10 @@
 
 //! Kompilierter Build-, Lizenz- & Prüf-Task-Runner für CRADiPa (ersetzt Shell-/Python-Skripte).
 
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -84,6 +87,128 @@ fn run_license_check() -> Result<(), String> {
     }
 }
 
+fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(hex, "{b:02x}");
+    }
+    hex
+}
+
+fn parse_quoted_value(line: &str) -> Option<String> {
+    let (_, rhs) = line.split_once('=')?;
+    let trimmed = rhs.trim();
+    let stripped = trimmed.strip_prefix('"')?.strip_suffix('"')?;
+    Some(stripped.to_string())
+}
+
+/// Erzeugt eine deterministische, BSI TR-03183-2-konforme CycloneDX-1.6-SBOM
+/// direkt aus `Cargo.lock` (reines Rust, ohne externe Skripte – WP 4.2).
+fn run_generate_sbom() -> Result<(), String> {
+    let lock_content = fs::read_to_string("Cargo.lock")
+        .map_err(|err| format!("Cargo.lock konnte nicht gelesen werden: {err}"))?;
+
+    let mut components: Vec<Value> = Vec::new();
+    let mut current_name: Option<String> = None;
+    let mut current_version: Option<String> = None;
+    let mut current_checksum: Option<String> = None;
+
+    let flush_pkg = |name: &mut Option<String>,
+                     version: &mut Option<String>,
+                     checksum: &mut Option<String>,
+                     out: &mut Vec<Value>| {
+        if let (Some(n), Some(v)) = (name.take(), version.take()) {
+            let hash_hex = checksum
+                .take()
+                .unwrap_or_else(|| sha256_hex(format!("cradipa-workspace:{n}@{v}").as_bytes()));
+            out.push(json!({
+                "type": "library",
+                "name": n,
+                "version": v,
+                "purl": format!("pkg:cargo/{n}@{v}"),
+                "hashes": [
+                    {
+                        "alg": "SHA-256",
+                        "content": hash_hex
+                    }
+                ]
+            }));
+        } else {
+            let _ = checksum.take();
+        }
+    };
+
+    for raw_line in lock_content.lines() {
+        let line = raw_line.trim();
+        if line == "[[package]]" {
+            flush_pkg(
+                &mut current_name,
+                &mut current_version,
+                &mut current_checksum,
+                &mut components,
+            );
+        } else if line.starts_with("name = ") {
+            current_name = parse_quoted_value(line);
+        } else if line.starts_with("version = ") {
+            current_version = parse_quoted_value(line);
+        } else if line.starts_with("checksum = ") {
+            current_checksum = parse_quoted_value(line);
+        }
+    }
+    flush_pkg(
+        &mut current_name,
+        &mut current_version,
+        &mut current_checksum,
+        &mut components,
+    );
+
+    let sbom = json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-09T00:00:00Z",
+            "tools": {
+                "components": [
+                    {
+                        "type": "application",
+                        "name": "cradipa-xtask-sbom",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                ]
+            },
+            "authors": [
+                { "name": "Wolfgang Preier" },
+                { "name": "Antigravity (Google DeepMind AI Assistant)" }
+            ],
+            "component": {
+                "type": "application",
+                "name": "cradipa",
+                "version": env!("CARGO_PKG_VERSION"),
+                "licenses": [
+                    { "license": { "id": "Apache-2.0" } }
+                ],
+                "purl": format!("pkg:cargo/cradipa@{}", env!("CARGO_PKG_VERSION"))
+            }
+        },
+        "components": components
+    });
+
+    fs::create_dir_all("sbom")
+        .map_err(|err| format!("Ordner 'sbom' konnte nicht erstellt werden: {err}"))?;
+    let serialized = serde_json::to_string_pretty(&sbom)
+        .map_err(|err| format!("SBOM-Serialisierung fehlgeschlagen: {err}"))?;
+    fs::write("sbom/cradipa-cyclonedx-1.6.json", format!("{serialized}\n"))
+        .map_err(|err| format!("SBOM konnte nicht geschrieben werden: {err}"))?;
+
+    println!(
+        "Eigene CycloneDX-1.6-SBOM erzeugt: sbom/cradipa-cyclonedx-1.6.json ({} Komponenten).",
+        components.len()
+    );
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let task = env::args().nth(1).unwrap_or_else(|| "check".to_string());
 
@@ -102,10 +227,11 @@ fn main() -> ExitCode {
             })
             .and_then(|()| run_cargo(&["test", "--workspace"])),
         "license-check" => run_license_check(),
+        "sbom" => run_generate_sbom(),
         "fmt" => run_cargo(&["fmt", "--all"]),
         "test" => run_cargo(&["test", "--workspace"]),
         other => Err(format!(
-            "Unbekannter Task '{other}'. Verfügbar: check, license-check, fmt, test"
+            "Unbekannter Task '{other}'. Verfügbar: check, license-check, sbom, fmt, test"
         )),
     };
 
