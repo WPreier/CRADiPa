@@ -75,6 +75,12 @@ impl Ed25519IssuerKey {
     pub fn issuer_did(&self) -> &str {
         &self.issuer_did
     }
+
+    /// Signiert beliebige Bytes deterministisch mit dem privaten Ed25519-Schlüssel.
+    #[must_use]
+    pub fn sign_bytes(&self, payload: &[u8]) -> Signature {
+        self.signing_key.sign(payload)
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

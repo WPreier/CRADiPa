@@ -5,21 +5,21 @@ Lizenz: Apache License, Version 2.0 (siehe LICENSE)
 Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 -->
 
-# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.6.0`)
+# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.7.0`)
 
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
-Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (14 Rust-Crates, Rego-Regelpaket, JSON-Schema, Test-Fixtures und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
+Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (15 Rust-Crates inkl. `cradipa-verify` CLI, 19 EU-/Länder-Rego-Regeln, JSON-Schema, Test-Fixtures und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
 
 ---
 
-## 1. Gesamtüberblick über alle 14 Rust-Crates & Web-Module
+## 1. Gesamtüberblick über alle 15 Rust-Crates & Web-Module
 
 | # | Modul / Pfad | Verantwortung (Single Responsibility) | Implementierter Port / Vertrag | Austauschbar durch |
 | :-: | :--- | :--- | :--- | :--- |
 | **1** | `xtask/` | Kompilierter Rust Build-, Lizenz- (`Apache-2.0` + Co-Autoren), Format-, Clippy- & Test-Runner (`cargo xtask check`). Ersetzt fragiles Shell-/Python-Scripting. | CLI (`check`, `license-check`, `fmt`, `test`) | Beliebige CI-/Build-Pipeline |
 | **2** | `crates/cradipa-schema/` | Normatives Rust-Datenmodell für `CRADiPa Compliance Envelope (CCE v0.1)`, GS1 GTIN-8/12/13/14 Prüfziffern-Validierung (`gtin::validate_gtin`), GS1 Digital Link URI-Generator (`build_gs1_digital_link`), `DimensionsMm`. | Normatives Schema `schemas/cce-v0.1.schema.json` | Versionierte Schema-Migration (`v0.1` -> `v1.0`) |
-| **3** | `crates/cradipa-ports/` | **Herz der Entkopplung (ADR-0008..0012):** Reine Trait-Verträge & DTOs ohne jede Fremd-Bibliothek (`ComplianceVault`, `PolicyEvaluator`, `SbomParser`, `VexEvaluator`, `DataCarrierEncoder`, `DppRegistryPort`, `PackagingCompliancePort`, `EprExporter`, `CatalogSource`, `AttestationPort`, `AttestationVerifier`, `FederationSyncPort`, `AdvisoryFeedSource`, `IncidentReportExporter`, `ExternalProxyPort`). | Alle Systemgrenzen | Stabile Vertrags-Schicht |
+| **3** | `crates/cradipa-ports/` | **Herz der Entkopplung (ADR-0008..0013):** Reine Trait-Verträge & DTOs ohne jede Fremd-Bibliothek (`ComplianceVault`, `PolicyEvaluator`, `SbomParser`, `VexEvaluator`, `DataCarrierEncoder`, `DppRegistryPort`, `PackagingCompliancePort`, `EprExporter`, `CatalogSource`, `AttestationPort`, `AttestationVerifier`, `FederationSyncPort`, `AdvisoryFeedSource`, `IncidentReportExporter`, `ZkProverPort`, `ZkVerifierPort`, `ExternalProxyPort`). | Alle Systemgrenzen | Stabile Vertrags-Schicht |
 | **4** | `crates/cradipa-vault/` | Entkoppelte Datenbank-/Speicher-Adapter hinter `ComplianceVault` (ADR-0009): **`SqliteVault`** (Feature `sqlite`, WAL-Modus, Migration `v1`), **`JsonFileVault`** (pure Rust, atomar), **`InMemoryVault`**. | `ComplianceVault` (Vertrags-Testsuite `run_vault_contract_suite`) | PostgreSQL, SQLCipher, S3, Remote-DB-Proxy |
 | **5** | `crates/cradipa-connectors/` | Datenimport aus Webshops & Warenwirtschaften: **`CsvCatalogAdapter`** (automatische `;`/`,`-Erkennung für Excel / JTL-Ameise) & **`JsonCatalogAdapter`**. | `CatalogSource` | JTL-Wawi REST/SQL, Shopify GraphQL, Shopware 6 App, WooCommerce REST |
 | **6** | `crates/cradipa-cra/` | **CRA (EU 2024/2847):** `CycloneDxParser` (CycloneDX ≥ 1.6 & BSI TR-03183-2 Prüfung + lokales deterministisches SHA-256 SBOM-Commitment) & `OpenVexEvaluator` (OpenVEX 0.2). | `SbomParser`, `VexEvaluator` | SPDX-3.0.1-Parser, CSAF-2.0/2.1-Proxy, Trivy/Syft-Wrapper |
@@ -27,17 +27,18 @@ Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPre
 | **8** | `crates/cradipa-ppwr/` | **PPWR (EU 2025/40):** Art.-24-Leervolumen-Rechner (Füllmaterial zählt als Leervolumen; Grenze ≤ 50 %), Karton-/Versandtaschen-Optimierer (`recommend_carton`), `EprLedger` (Zielland × Materialcode). | `PackagingCompliancePort` | Externe 3D-Bin-Packing-Engine oder WMS-Proxy |
 | **9** | `crates/cradipa-policy/` | Deklarative EU-Gesetzes-Auswertung via **`regorus 0.15`** (reines Rust OPA/Rego mit minimalen `no_std`/WASM-Features). Lädt `policies/eu-core.rego` oder beliebige externe `.rego`-Dateien. | `PolicyEvaluator` | Externer OPA-Server, andere Regel-Engine |
 | **10** | `crates/cradipa-crypto/` | **Stufe-1 Privacy & Kryptografie (ADR-0010):** `Ed25519IssuerKey` (`ed25519-dalek` + `zeroize`), `SdJwtAttestationEngine` & `SdJwtVerifier` (**RFC 9901 SD-JWT VC**), schlüssellose selektive Offenlegung (`present_sd_jwt`), SHA-256 Merkle-Commitments & Inclusion-Proofs (`merkle.rs`). | `AttestationPort`, `AttestationVerifier` | `BBS+`, `eIDAS 2.0 / EUBW QESeal`, HSM/KMS-Proxy, Stufe-2 `SP1`/`Noir` zkVM |
-| **11** | `crates/cradipa-federation/` | **Föderiertes GTIN Compliance Commons (ADR-0004/0011):** `InMemoryCommonsNode` mit Content-Addressing (`card_sha256`), Trust-Tier-Vorrang (`Tier 1 > 2 > 3 > 0`), Community-Quorum, Dispute-Flagging & Axum HTTP-Sync-Router. | `FederationSyncPort` | PostgreSQL-Commons-Node, EDC/Tractus-X-Bridge |
-| **12** | `crates/cradipa-monitor/` | **Aktives CRA & EU Safety Gate Monitoring (ADR-0012 / WP 2.4):** `CsafFeedAdapter` (OASIS CSAF 2.0/2.1), `SafetyGateFeedAdapter` (EU Safety Gate), `StaticFeedAdapter`, `scan_vault_against_feeds` (lokaler Abgleich + OpenVEX Falschalarm-Filter) & `EnisaSrpExporter` (exakte 24h/72h/14d UTC-Fristen nach CRA Art. 14). | `AdvisoryFeedSource`, `IncidentReportExporter` | Live-HTTP-CSAF-Aggregator, BSI/CERT.at-Proxy, ENISA-SRP-Live-API |
-| **13** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
-| **14** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT-Ausgabe/-Verifikation, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Container, Windows-Dienst |
+| **11** | `crates/cradipa-federation/` | **Föderiertes GTIN Compliance Commons (ADR-0004/0011):** `InMemoryCommonsNode`, persistenter `JsonFileCommonsNode` & `SqliteCommonsNode` (Feature `sqlite`, WAL) + gemeinsame Vertrags-Testsuite (`run_federation_contract_suite`), Content-Addressing (`card_sha256`), Trust-Tier-Vorrang (`1 > 2 > 3 > 0`), Quorum, Dispute & Axum HTTP-Sync. | `FederationSyncPort` | PostgreSQL-Commons-Node, EDC/Tractus-X-Bridge |
+| **12** | `crates/cradipa-monitor/` | **Aktives CRA & EU Safety Gate Monitoring (ADR-0012 / WP 2.4):** `CsafFeedAdapter` (OASIS CSAF 2.0/2.1), `SafetyGateFeedAdapter`, `StaticFeedAdapter`, `ProxyAdvisoryFeedAdapter` + `HttpJsonGetProxy` (`ExternalProxyPort`), `scan_vault_against_feeds` (OpenVEX Falschalarm-Filter) & `EnisaSrpExporter` (24h/72h/14d UTC). | `AdvisoryFeedSource`, `IncidentReportExporter`, `ExternalProxyPort` | Live-HTTP-CSAF-Aggregator, BSI/CERT.at-Proxy, ENISA-SRP-Live-API |
+| **13** | `crates/cradipa-zk/` | **Phase-3 ZK-Guest-Circuits & Verifier (ADR-0013 / WP 3.1 & 3.2):** Deterministische Guest-Programme (`execute_sbom_vex_guest`, `execute_ppwr_batch_guest`), `CommitAndAttestZkBackend` / `CommitAndAttestZkVerifier` (< 1 ms), WASM-fähige JSON-Verifier (`verify_zk_envelope_json`, `verify_sd_jwt_json`) & CLI **`cradipa-verify`**. | `ZkProverPort`, `ZkVerifierPort` | `SP1` Rust-zkVM (`Groth16`/`PLONK`), `Noir` UltraHonk |
+| **14** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
+| **15** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT, ZK-Prove/-Verify, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Container, Windows-Dienst |
 | **Web** | `web/passport-widget/` | `<cradipa-passport>` Vanilla-JS ES Module Web Component (Shadow DOM, Zero-Tracking, WCAG 2.1 AA / BFSG, Länderumschaltung DE/AT/FR/IT) + `demo.html`. | `GET /api/v1/public/passport/{gtin}` | Beliebiges Shop-Theme (Shopify, Shopware 6, WooCommerce, JTL, HTML) |
 
 ---
 
 ## 2. Das aktive EU-Regelwerk (`policies/eu-core.rego`, Stand `eu-core-2026.12`)
 
-Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln** geprüft:
+Jedes Produkt wird gegen aktuell **19 deklarative, einzeln getestete EU- & Länder-Regeln** geprüft (vollständige Abdeckung aller 11 analysierten EU-Märkte `DE`, `AT`, `FR`, `IT`, `ES`, `NL`, `BE`, `PL`, `SE`, `DK`, `GR`):
 
 | Regel-ID | Rechtsrahmen | Ampel | Prüfkriterium |
 | :--- | :--- | :---: | :--- |
@@ -51,6 +52,14 @@ Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln**
 | `PPWR-001` | PPWR Art. 10 / EPR | 🟡 Gelb | Keine Verkaufsverpackungs-Materialien/-Gewichte gepflegt -> EPR-Meldung unvollständig. |
 | `PPWR-FR-01` | Frankreich AGEC / PPWR | 🟡 Gelb | Zielland `FR` aktiv, aber französischer Sortierhinweis (`Triman` / `Info-tri`) fehlt. |
 | `PPWR-IT-01` | Italien CONAI / PPWR | 🟡 Gelb | Zielland `IT` aktiv, aber italienische digitale Umweltkennzeichnung fehlt. |
+| `PPWR-ES-01` | Spanien RD 1055 / Ecoembes | 🟡 Gelb | Zielland `ES` aktiv, aber spanischer Verpackungs-Sortierhinweis fehlt. |
+| `PPWR-NL-01` | Niederlande Verpact | 🟡 Gelb | Zielland `NL` aktiv, aber niederländischer Entsorgungs-/Weggooiwijzer-Hinweis fehlt. |
+| `PPWR-BE-01` | Belgien Fost Plus / Valipac | 🟡 Gelb | Zielland `BE` aktiv, aber mehrsprachiger belgischer Sortierhinweis (NL/FR) fehlt. |
+| `PPWR-PL-01` | Polen BDO-Register | 🟡 Gelb | Zielland `PL` aktiv, aber polnischer BDO- & Verpackungshinweis fehlt (Marktplatz-Sperrrisiko). |
+| `PPWR-SE-01` | Schweden NPA / Nordic | 🟡 Gelb | Zielland `SE` aktiv, aber schwedischer Sortierhinweis fehlt. |
+| `PPWR-DK-01` | Dänemark DPA / Nordic | 🟡 Gelb | Zielland `DK` aktiv, aber dänischer Verpackungs-EPR-/Sortierhinweis fehlt. |
+| `PPWR-GR-01` | Griechenland HERRCO | 🟡 Gelb | Zielland `GR` aktiv, aber griechischer Recycling-/HERRCO-Hinweis fehlt. |
+| `WEEE-<LAND>-01` | EU WEEE / ElektroG / EAG | 🟡 Gelb | Elektronik-Produkt (`weee_applicable == true`), aber aktives EU-Zielland fehlt in `weee_registered_countries`. |
 | `TRUST-001` | Datenqualität (Risiko R-07) | 🟡 Gelb | Ungeprüfter Entwurf (`tier_0_unverified_draft`) darf niemals automatisch auf `Grün` schalten. |
 
 ---
@@ -61,7 +70,7 @@ Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln**
 
 | Methode & Pfad | Zweck | Datenschutz-Ebene |
 | :--- | :--- | :--- |
-| `GET /health` | Zeigt Zustand, Version und alle aktiv injizierten Adapter (`vault`, `policy`, `attestation`, `incident_exporter`, `advisory_feeds`). | Öffentlich / Monitoring |
+| `GET /health` | Zeigt Zustand, Version und alle aktiv injizierten Adapter (`vault`, `policy`, `attestation`, `zk_prover`, `zk_verifier`, `incident_exporter`, `monitoring_feeds_count`). | Öffentlich / Monitoring |
 | `GET /api/v1/products` | Listet alle lokal im Vault gespeicherten GTINs auf. | Intern (Lokal) |
 | `POST /api/v1/products` | Validiert & speichert ein vollständiges `ComplianceEnvelope` (JSON). | Intern (Lokal) |
 | `POST /api/v1/import/csv` | Importiert eine CSV-Datei (Komma oder Semikolon wie JTL-Ameise/Excel). | Intern (Lokal) |
@@ -69,6 +78,9 @@ Jedes Produkt wird gegen aktuell **11 deklarative, einzeln getestete EU-Regeln**
 | `GET /api/v1/public/passport/{gtin}?country=DE&lang=de` | Liefert die **Zero-Plaintext-Leakage-Projektion (`PublicPassportDto`)** für `<cradipa-passport>` inkl. QR-SVG. | Öffentlich (Datensparsam) |
 | `GET /api/v1/public/attestation/{gtin}?country=DE&disclose=ce_marked,manufacturer_name` | Erzeugt ein **Ed25519-signiertes SD-JWT (RFC 9901)** mit genau den gewünschten selektiven Offenlegungen. | Öffentlich / B2B (Privacy-Preserving) |
 | `POST /api/v1/verify/attestation` | Verifiziert ein SD-JWT-Attestat kryptografisch (`{ "token": "..." }`) und nennt offene vs. verborgene Claims. | Öffentlich / Prüfer |
+| `POST /api/v1/zk/prove/sbom-vex` | Erzeugt über `ZkProverPort` einen Zero-Plaintext CRA-SBOM-/VEX-Beweis (ohne Offenlegung interner Komponenten). | Intern (Lokal – Zero SBOM Leakage) |
+| `POST /api/v1/zk/prove/ppwr-batch` | Erzeugt über `ZkProverPort` einen PPWR-Art.-24-Batch-Beweis über eine Versandperiode (ohne Einzelpakete/Umsatzmengen). | Intern (Lokal – Zero Shipment Leakage) |
+| `POST /api/v1/zk/verify` | Verifiziert einen `ZkProofEnvelope` über `ZkVerifierPort` in < 1 ms (ohne Zugriff auf private Zeugen). | Öffentlich / Prüfer |
 | `POST /api/v1/ppwr/assess` | Berechnet PPWR Art. 24 Leervolumen-Quote für Karton + Verkaufsverpackungen. | Intern / Packtisch |
 | `POST /api/v1/epr/record` & `GET /api/v1/epr/summary?period=2027` | Verbucht Verpackungsmassen je Zielland × Materialcode und aggregiert sie für LUCID/ARA/CITEO/CONAI/BDO. | Intern (Lokal) |
 | `GET /api/v1/monitoring/scan` | Vergleicht alle lokal im `ComplianceVault` gespeicherten Produkte lokal gegen alle injizierten `AdvisoryFeedSource`-Feeds (CSAF, KEV, EU Safety Gate) inkl. OpenVEX-Falschalarm-Unterdrückung. | Intern (Lokal – Zero Catalog Leakage) |
@@ -132,6 +144,15 @@ curl.exe "http://127.0.0.1:8787/api/v1/monitoring/scan"
 curl.exe -X POST "http://127.0.0.1:8787/api/v1/monitoring/enisa-draft" `
   -H "Content-Type: application/json" `
   -d '{"gtin":"4023125030574","alert":{"alert_id":"CVE-2026-99999","source":"csaf-vendor","kind":"actively_exploited_vulnerability","published_at_utc":"2026-12-08T08:00:00Z","affected_gtins":["4023125030574"],"affected_mpns":[],"affected_manufacturer":null,"summary":"Aktiv ausgenutzte Schwachstelle im Web-Interface","remediation_url":"https://vendor.example/advisory"},"detected_at_utc":"2026-12-08T10:00:00Z","stage":"early_warning_24h","affected_member_states":["DE","AT"]}'
+```
+
+### Beispiel 5: Unabhängige Offline-Verifikation über das CLI `cradipa-verify`
+```powershell
+# ZK-Beweis-Umschlag (SBOM/VEX oder PPWR-Batch) gegen den 64-Zeichen-Hex-Public-Key prüfen
+cargo run --package cradipa-zk --bin cradipa-verify -- zk proof.json <PUBLIC_KEY_HEX>
+
+# SD-JWT-Attestat offline verifizieren
+cargo run --package cradipa-zk --bin cradipa-verify -- sd-jwt attestation.jwt <PUBLIC_KEY_HEX>
 ```
 
 ---

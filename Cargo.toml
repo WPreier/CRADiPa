@@ -14,11 +14,12 @@ members = [
     "crates/cradipa-crypto",
     "crates/cradipa-federation",
     "crates/cradipa-monitor",
+    "crates/cradipa-zk",
     "crates/cradipa-edge",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/WPreier/CRADiPa"

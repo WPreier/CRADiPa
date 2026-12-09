@@ -1,0 +1,26 @@
+[package]
+name = "cradipa-zk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Phase-3 Privacy-Preserving & ZK-Ready Guest-Circuits (SBOM/VEX & PPWR Art. 24), WASM-fähiger Verifier & CLI cradipa-verify"
+
+[[bin]]
+name = "cradipa-verify"
+path = "src/bin/cradipa_verify.rs"
+
+[dependencies]
+base64 = { workspace = true }
+cradipa-crypto = { path = "../cradipa-crypto" }
+cradipa-ports = { path = "../cradipa-ports" }
+cradipa-ppwr = { path = "../cradipa-ppwr" }
+cradipa-schema = { path = "../cradipa-schema" }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

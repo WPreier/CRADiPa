@@ -23,10 +23,11 @@ use cradipa_policy::RegorusPolicyEngine;
 use cradipa_ports::{
     AdvisoryFeedSource, AttestationPort, AttestationVerifier, CatalogSource, ComplianceVault,
     DataCarrierEncoder, DppRegistryPort, IncidentReportExporter, PackagingCompliancePort,
-    PolicyEvaluator,
+    PolicyEvaluator, ZkProverPort, ZkVerifierPort,
 };
 use cradipa_ppwr::LocalPpwrAdapter;
 use cradipa_vault::{InMemoryVault, JsonFileVault};
+use cradipa_zk::CommitAndAttestZkBackend;
 use std::env;
 use std::fs;
 use std::sync::Arc;
@@ -75,10 +76,11 @@ async fn main() {
     let carrier: Arc<dyn DataCarrierEncoder> = Arc::new(QrDataCarrierAdapter);
     let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
     let issuer_did = env::var("CRADIPA_ISSUER_DID").ok();
-    let crypto_engine = SdJwtAttestationEngine::new(Ed25519IssuerKey::from_seed(
-        load_issuer_seed_from_env(),
-        issuer_did,
-    ));
+    let issuer_key = Ed25519IssuerKey::from_seed(load_issuer_seed_from_env(), issuer_did);
+    let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
+    let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
+    let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
+    let crypto_engine = SdJwtAttestationEngine::new(issuer_key);
     let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
     let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
     let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> = Vec::new();
@@ -97,6 +99,8 @@ async fn main() {
         registry,
         attestation_issuer,
         attestation_verifier,
+        zk_prover,
+        zk_verifier,
         advisory_feeds,
         incident_exporter,
         mcp,

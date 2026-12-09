@@ -209,4 +209,56 @@ mod tests {
         assert!(decision.findings.iter().any(|f| f.rule_id == "CRA-001"));
         assert!(decision.findings.iter().any(|f| f.rule_id == "PPWR-IT-01"));
     }
+
+    #[test]
+    fn enforces_extended_eu_country_packs_and_weee_registration() {
+        let engine = RegorusPolicyEngine::with_default_eu_pack();
+        let mut env = load_vectors().remove(3); // Eigenmarken-Smart-Plug (AT/DE komplett)
+
+        let extended_countries = vec![
+            "ES".to_string(),
+            "NL".to_string(),
+            "BE".to_string(),
+            "PL".to_string(),
+            "SE".to_string(),
+            "DK".to_string(),
+            "GR".to_string(),
+        ];
+        let ctx = EvaluationContext {
+            target_countries: extended_countries.clone(),
+            evaluation_date: "2027-03-01".to_string(),
+        };
+
+        let missing = engine.evaluate(&env, &ctx).unwrap();
+        assert_eq!(missing.overall, TrafficLight::Yellow);
+        for code in ["ES", "NL", "BE", "PL", "SE", "DK", "GR"] {
+            let ppwr_rule = format!("PPWR-{code}-01");
+            let weee_rule = format!("WEEE-{code}-01");
+            assert!(
+                missing.findings.iter().any(|f| f.rule_id == ppwr_rule),
+                "Erwartete Regel {ppwr_rule} fehlt"
+            );
+            assert!(
+                missing.findings.iter().any(|f| f.rule_id == weee_rule),
+                "Erwartete Regel {weee_rule} fehlt"
+            );
+        }
+
+        // Nach Pflege aller Sortierhinweise und WEEE-Länderregistrierungen wird die Ampel GRÜN
+        for code in &extended_countries {
+            env.ppwr_packaging
+                .sorting_labels
+                .insert(code.clone(), format!("{code}: PAP 21 Recycling"));
+            env.dpp_physical_circularity
+                .weee_registered_countries
+                .push(code.clone());
+        }
+        let compliant = engine.evaluate(&env, &ctx).unwrap();
+        assert_eq!(
+            compliant.overall,
+            TrafficLight::Green,
+            "Unerwartete Restbefunde: {:?}",
+            compliant.findings
+        );
+    }
 }

@@ -216,10 +216,25 @@ Stell dir vor, du bist ein kleiner Elektronikhändler mit 1.500 Produkten im Lag
 
 ---
 
+## 9b. Privacy-Preserving Guest-Schaltungen, ZK-Adapter & CLI/WASM-Verifier (`cradipa-zk`)
+
+### Die Schulklassen-Erklärung: „Das versiegelte Zeugnis ohne Notenliste"
+Stell dir zwei echte Geheimnisse eines kleinen Webshops vor:
+1. **Geheimnis 1 (Software-Stückliste / SBOM):** Ein Händler mit einer Eigenmarke möchte einem großen Marktplatz beweisen: *„Meine Firmware hat heute **0 aktiv ausgenutzte Sicherheitslücken** (CRA)"* – aber er will dem Konkurrenten nicht die komplette Liste aller internen Software-Bibliotheken schicken.
+2. **Geheimnis 2 (Versandkartons / PPWR Art. 24):** Der Händler möchte einer Verpackungs-Prüfstelle beweisen: *„Alle meine Pakete im 1. Quartal 2027 hatten höchstens 50 % Leervolumen"* – aber er will niemandem verraten, *wie viele* Pakete er genau verkauft hat (Umsatzgeheimnis!).
+
+Genau dafür gibt es **`crates/cradipa-zk`** (`ADR-0013`):
+- **Deterministische Guest-Programme (Reines Rust):** Zwei klar getrennte Rechenprogramme (`execute_sbom_vex_guest` und `execute_ppwr_batch_guest`) laufen lokal beim Händler. Sie verdichten die geheimen Eingaben (*Private Witness*) auf kryptografische SHA-256 Merkle-Commitments und winzige öffentliche Aussagen (*„0 aktive KEVs, Band 1–9 Komponenten"* bzw. *„100 % Art.-24-konform, max. 40 % Leervolumen, Band 1–99 Sendungen"*).
+- **Zweistufig austauschbar (`ZkProverPort` / `ZkVerifierPort`):**
+  - **Stufe 2a (jetzt aktiv – `CommitAndAttestZkBackend`):** Signiert das deterministische Ergebnis + Programm-Verifikationsschlüssel (`program_vkey_sha256`) per Ed25519 – extrem schnell (**< 1 Millisekunde** Verifikation im Browser/WASM oder im CLI `cradipa-verify`) und 100 % Zero-Plaintext-Leakage.
+  - **Stufe 2b (künftig nahtlos austauschbar – `SP1` Rust-zkVM / `Noir`):** Dieselben beiden Rust-Guest-Funktionen werden ohne Codeänderung in eine Zero-Knowledge Virtual Machine kompiliert, sodass selbst ohne Vertrauen in den Aussteller ein mathematischer STARK/SNARK-Beweis entsteht!
+
+---
+
 ## 10. Entwicklungs- & Qualitätswerkzeuge einfach erklärt (Git, GitHub, CI/CD, SemVer & Apache 2.0)
 
 Für Leser außerhalb der Softwareentwicklung (z. B. kaufmännische Projektleitung oder Fördergutachter) erklären wir kurz die eingesetzten Qualitäts- und Nachvollziehbarkeits-Werkzeuge:
 - **Git & GitHub (Das lückenlose Bautagebuch):** Jede einzelne Änderung am Plan oder am Programmcode wird mit genauem Zeitstempel, Autor, Begründung und Prüfsumme (Commit-Hash) gespeichert. Nichts verschwindet spurlos – auch Fehler und deren Behebung bleiben für immer nachvollziehbar.
-- **Semantic Versioning (`v0.1.0` -> `v0.6.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
-- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 32 lokalen bzw. 33 CI-Tests inkl. der echten SQLite-Datenbank? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
+- **Semantic Versioning (`v0.1.0` -> `v0.7.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
+- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 38 lokalen bzw. 40 CI-Tests inkl. der echten SQLite-Datenbanken (`SqliteVault` & `SqliteCommonsNode`)? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
 - **Apache License 2.0:** Eine weltweit anerkannte, wirtschaftsfreundliche Open-Source-Lizenz. Jeder darf den Code frei nutzen, prüfen, verbessern und einsetzen – unter Wahrung der Urheberrechts- und Lizenzhinweise sowie mit integriertem Patentschutz.

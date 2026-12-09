@@ -5,7 +5,7 @@
 # Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
 #
 # Versioniertes EU-Basis-Regelpaket (eu-core-2026.12) für CRA, BatterieVO (Feb 2027),
-# ESPR/DPP, PPWR (DE/AT/FR/IT) und GPSR.
+# ESPR/DPP, WEEE, PPWR (DE/AT/FR/IT/ES/NL/BE/PL/SE/DK/GR) und GPSR.
 
 package cradipa.eu.core
 
@@ -126,6 +126,96 @@ findings contains {
 } if {
 	"IT" in input.context.target_countries
 	not object.get(input.envelope.ppwr_packaging.sorting_labels, "IT", "") != ""
+}
+
+# PPWR-ES-01: Spanien Real Decreto 1055/2022 (Ecoembes / Sortiercontainer-Symbol)
+findings contains {
+	"rule_id": "PPWR-ES-01",
+	"regulation": "PPWR/ES-RD1055",
+	"severity": "yellow",
+	"message": "Zielland ES aktiv: Spanischer Verpackungs-Sortierhinweis (RD 1055/2022 / Ecoembes Contenedor) fehlt in ppwr_packaging.sorting_labels['ES'].",
+} if {
+	"ES" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "ES", "") != ""
+}
+
+# PPWR-NL-01: Niederlande Verpact / Weggooiwijzer
+findings contains {
+	"rule_id": "PPWR-NL-01",
+	"regulation": "PPWR/NL-VERPACT",
+	"severity": "yellow",
+	"message": "Zielland NL aktiv: Niederländischer Entsorgungs-/Verpact-Hinweis (Weggooiwijzer) fehlt in ppwr_packaging.sorting_labels['NL'].",
+} if {
+	"NL" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "NL", "") != ""
+}
+
+# PPWR-BE-01: Belgien Fost Plus / Valipac (mehrsprachig NL/FR)
+findings contains {
+	"rule_id": "PPWR-BE-01",
+	"regulation": "PPWR/BE-FOSTPLUS",
+	"severity": "yellow",
+	"message": "Zielland BE aktiv: Belgischer Sortierhinweis (Fost Plus / Valipac, NL/FR) fehlt in ppwr_packaging.sorting_labels['BE'].",
+} if {
+	"BE" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "BE", "") != ""
+}
+
+# PPWR-PL-01: Polen BDO-Register (Baza Danych o Produktach i Opakowaniach)
+findings contains {
+	"rule_id": "PPWR-PL-01",
+	"regulation": "PPWR/PL-BDO",
+	"severity": "yellow",
+	"message": "Zielland PL aktiv: Polnischer BDO-Register- & Verpackungs-Sortierhinweis fehlt in ppwr_packaging.sorting_labels['PL'] (Marktplatz-Sperrrisiko).",
+} if {
+	"PL" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "PL", "") != ""
+}
+
+# PPWR-SE-01: Schweden NPA / Nordische Sortierpiktogramme
+findings contains {
+	"rule_id": "PPWR-SE-01",
+	"regulation": "PPWR/SE-NPA",
+	"severity": "yellow",
+	"message": "Zielland SE aktiv: Schwedischer NPA-/Nordic-Sortierhinweis fehlt in ppwr_packaging.sorting_labels['SE'].",
+} if {
+	"SE" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "SE", "") != ""
+}
+
+# PPWR-DK-01: Dänemark Dansk Producentansvar / Nordische Sortierpiktogramme
+findings contains {
+	"rule_id": "PPWR-DK-01",
+	"regulation": "PPWR/DK-DPA",
+	"severity": "yellow",
+	"message": "Zielland DK aktiv: Dänischer Verpackungs-EPR- & Sortierhinweis (Dansk Producentansvar) fehlt in ppwr_packaging.sorting_labels['DK'].",
+} if {
+	"DK" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "DK", "") != ""
+}
+
+# PPWR-GR-01: Griechenland HERRCO / Verpackungs-Recycling-Hinweis
+findings contains {
+	"rule_id": "PPWR-GR-01",
+	"regulation": "PPWR/GR-HERRCO",
+	"severity": "yellow",
+	"message": "Zielland GR aktiv: Griechischer Verpackungs-EPR-/HERRCO-Sortierhinweis fehlt in ppwr_packaging.sorting_labels['GR'].",
+} if {
+	"GR" in input.context.target_countries
+	not object.get(input.envelope.ppwr_packaging.sorting_labels, "GR", "") != ""
+}
+
+# WEEE-001: Fehlende nationale WEEE-/ElektroG-/EAG-Registrierung in einem aktiven EU-Zielland
+findings contains {
+	"rule_id": sprintf("WEEE-%s-01", [country]),
+	"regulation": "WEEE/EPR",
+	"severity": "yellow",
+	"message": sprintf("Zielland %s aktiv: Produkt unterliegt WEEE/ElektroG, aber %s fehlt in dpp_physical_circularity.weee_registered_countries.", [country, country]),
+} if {
+	input.envelope.dpp_physical_circularity.weee_applicable == true
+	some country in input.context.target_countries
+	country in eu_eea_countries
+	not country in input.envelope.dpp_physical_circularity.weee_registered_countries
 }
 
 # TRUST-001: Ungeprüfter Entwurf (Tier 0) darf niemals GRÜN sein (Risiko R-07)

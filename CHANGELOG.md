@@ -9,6 +9,21 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.7.0] - 2026-12-09
+
+### Hinzugefügt
+- **Erweiterte EU-Länder-Policy-Packs (`policies/eu-core.rego` & `crates/cradipa-policy`):**
+  - Auf **19 aktive Regeln** erweitert: vollständige Abdeckung aller 11 analysierten EU-Märkte (`DE`, `AT`, `FR`, `IT`, **`ES` RD 1055**, **`NL` Verpact**, **`BE` Fost Plus**, **`PL` BDO**, **`SE` NPA**, **`DK` DPA**, **`GR` HERRCO**) sowie dynamische länderübergreifende WEEE-/ElektroG-Prüfung (`WEEE-<LAND>-01`).
+- **Persistente Föderation (`crates/cradipa-federation`):**
+  - Neue persistente Adapter hinter `FederationSyncPort`: **`JsonFileCommonsNode`** (reines Rust, atomar) und **`SqliteCommonsNode`** (Feature `sqlite`, WAL-Modus) inkl. gemeinsamer Vertrags-Testsuite (`run_federation_contract_suite`).
+- **Austauschbarer HTTP-Feed-Proxy (`crates/cradipa-monitor`):**
+  - Neuer **`ProxyAdvisoryFeedAdapter`** über den generischen `ExternalProxyPort` sowie reiner Rust **`HttpJsonGetProxy`** für interne Sidecar-/Reverse-Proxies (CSAF 2.0/2.1 & EU Safety Gate), Ende-zu-Ende gegen einen lokalen TCP-Mock-Server getestet.
+- **Phase-3-Einstieg: `crates/cradipa-zk` & CLI `cradipa-verify` (ADR-0013 / WP 3.1 & WP 3.2):**
+  - Neue Ports **`ZkProverPort`** & **`ZkVerifierPort`** in `crates/cradipa-ports`.
+  - Zwei deterministische, Zero-Plaintext-Leakage Guest-Schaltungen (`execute_sbom_vex_guest` für CRA SBOM/VEX & `execute_ppwr_batch_guest` für PPWR Art. 24 Versand-Batches), 1:1 portierbar in `SP1` Rust-zkVM.
+  - Sofort lauffähiges Stufe-2a Referenz-Backend **`CommitAndAttestZkBackend`** & öffentlicher **`CommitAndAttestZkVerifier`** (< 1 ms Verifikationslatenz, Ziel < 50 ms).
+  - WASM-fähige JSON-Verifikationsfunktionen (`verify_zk_envelope_json`, `verify_sd_jwt_json`), eigenständiges CLI-Binary **`cradipa-verify`** und neue `cradipa-edge`-Endpunkte (`POST /api/v1/zk/prove/sbom-vex`, `POST /api/v1/zk/prove/ppwr-batch`, `POST /api/v1/zk/verify`).
+
 ## [0.6.0] - 2026-12-08
 
 ### Hinzugefügt

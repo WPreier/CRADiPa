@@ -32,8 +32,9 @@ use cradipa_ports::{
     AdvisoryFeedSource, AlertKind, AttestationPort, AttestationVerifier, CarrierFormat,
     CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort, EnisaReportStage,
     EprShipmentRecord, EvaluationContext, IncidentReportExporter, PackagingCompliancePort,
-    PolicyEvaluator, PublicCraSummary, PublicDppSummary, PublicGpsrSummary, PublicPassportDto,
-    PublicPpwrSummary, SecurityOrSafetyAlert,
+    PolicyEvaluator, PpwrBatchProofWitness, PublicCraSummary, PublicDppSummary, PublicGpsrSummary,
+    PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness, SecurityOrSafetyAlert,
+    ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
 };
 use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,10 @@ pub struct EdgeServices {
     pub attestation_issuer: Arc<dyn AttestationPort>,
     /// Austauschbarer Attestierungs-Verifier.
     pub attestation_verifier: Arc<dyn AttestationVerifier>,
+    /// Austauschbarer ZK-/Privacy-Prover (Stufe 2a Commit-and-Attest <-> Stufe 2b SP1 / Noir).
+    pub zk_prover: Arc<dyn ZkProverPort>,
+    /// Austauschbarer ZK-/Privacy-Verifier.
+    pub zk_verifier: Arc<dyn ZkVerifierPort>,
     /// Austauschbare Schwachstellen- & Rückruf-Feeds (CSAF, OpenVEX, KEV, EU Safety Gate).
     pub advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>>,
     /// Austauschbarer Behörden-Melde-Exporter (ENISA SRP 24h/72h/14d).
@@ -90,6 +95,12 @@ pub fn build_router(services: EdgeServices) -> Router {
             "/api/v1/verify/attestation",
             post(handle_verify_attestation),
         )
+        .route("/api/v1/zk/prove/sbom-vex", post(handle_zk_prove_sbom_vex))
+        .route(
+            "/api/v1/zk/prove/ppwr-batch",
+            post(handle_zk_prove_ppwr_batch),
+        )
+        .route("/api/v1/zk/verify", post(handle_zk_verify))
         .route("/api/v1/monitoring/scan", get(handle_monitoring_scan))
         .route(
             "/api/v1/monitoring/enisa-draft",
@@ -113,6 +124,8 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
             "vault": svc.vault.backend_id(),
             "policy": svc.policy.engine_id(),
             "attestation": svc.attestation_issuer.backend_id(),
+            "zk_prover": svc.zk_prover.backend_id(),
+            "zk_verifier": svc.zk_verifier.backend_id(),
             "incident_exporter": svc.incident_exporter.exporter_id(),
             "monitoring_feeds_count": svc.advisory_feeds.len()
         }
@@ -514,6 +527,57 @@ async fn handle_build_enisa_draft(
 }
 
 #[derive(Debug, Deserialize)]
+struct ZkProveSbomVexRequest {
+    witness: SbomVexProofWitness,
+    #[serde(default = "default_zk_timestamp")]
+    created_at_utc: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ZkProvePpwrBatchRequest {
+    witness: PpwrBatchProofWitness,
+    #[serde(default = "default_zk_timestamp")]
+    created_at_utc: String,
+}
+
+fn default_zk_timestamp() -> String {
+    "2026-12-09T00:00:00Z".to_string()
+}
+
+async fn handle_zk_prove_sbom_vex(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<ZkProveSbomVexRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let proof = svc
+        .zk_prover
+        .prove_sbom_vex(&req.witness, &req.created_at_utc)
+        .map_err(bad_request_err)?;
+    Ok(Json(serde_json::to_value(proof).map_err(internal_err)?))
+}
+
+async fn handle_zk_prove_ppwr_batch(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<ZkProvePpwrBatchRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let proof = svc
+        .zk_prover
+        .prove_ppwr_batch(&req.witness, &req.created_at_utc)
+        .map_err(bad_request_err)?;
+    Ok(Json(serde_json::to_value(proof).map_err(internal_err)?))
+}
+
+async fn handle_zk_verify(
+    State(svc): State<EdgeServices>,
+    Json(proof): Json<ZkProofEnvelope>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let report = svc
+        .zk_verifier
+        .verify_proof(&proof)
+        .map_err(bad_request_err)?;
+    Ok(Json(serde_json::to_value(report).map_err(internal_err)?))
+}
+
+#[derive(Debug, Deserialize)]
 struct PpwrAssessRequest {
     carton_id: String,
     carton_inner_mm: Option<DimensionsMm>,
@@ -670,6 +734,7 @@ mod tests {
     use cradipa_policy::RegorusPolicyEngine;
     use cradipa_ppwr::LocalPpwrAdapter;
     use cradipa_vault::InMemoryVault;
+    use cradipa_zk::CommitAndAttestZkBackend;
     use tower::ServiceExt;
 
     fn test_app() -> Router {
@@ -679,10 +744,12 @@ mod tests {
         let packaging: Arc<dyn PackagingCompliancePort> = Arc::new(LocalPpwrAdapter);
         let carrier: Arc<dyn DataCarrierEncoder> = Arc::new(QrDataCarrierAdapter);
         let registry: Arc<dyn DppRegistryPort> = Arc::new(StaticDppRegistryProxy::default());
-        let crypto_engine = SdJwtAttestationEngine::new(Ed25519IssuerKey::from_seed(
-            [42u8; 32],
-            Some("did:web:test-shop.eu".to_string()),
-        ));
+        let issuer_key =
+            Ed25519IssuerKey::from_seed([42u8; 32], Some("did:web:test-shop.eu".to_string()));
+        let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
+        let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
+        let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
+        let crypto_engine = SdJwtAttestationEngine::new(issuer_key);
         let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
         let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
         let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> =
@@ -715,6 +782,8 @@ mod tests {
             registry,
             attestation_issuer,
             attestation_verifier,
+            zk_prover,
+            zk_verifier,
             advisory_feeds,
             incident_exporter,
             mcp,
@@ -922,5 +991,59 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
             draft_json["deadline_early_warning_24h_utc"],
             json!("2026-12-09T23:00:00Z")
         );
+    }
+
+    #[tokio::test]
+    async fn end_to_end_zk_sbom_vex_and_ppwr_batch_prove_and_verify() {
+        let app = test_app();
+
+        let prove_req = json!({
+            "witness": {
+                "period_id": "2027-Q1",
+                "shipments": [
+                    {
+                        "carton_inner_mm": { "l": 250.0, "w": 200.0, "h": 100.0 },
+                        "sales_boxes_mm": [{ "l": 230.0, "w": 180.0, "h": 75.0 }]
+                    }
+                ]
+            },
+            "created_at_utc": "2026-12-09T01:10:00Z"
+        });
+
+        let prove_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/zk/prove/ppwr-batch")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(prove_req.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(prove_resp.status(), StatusCode::OK);
+        let proof_bytes = axum::body::to_bytes(prove_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let proof_json: Value = serde_json::from_slice(&proof_bytes).unwrap();
+        assert_eq!(
+            proof_json["public_outputs"]["all_compliant_art24"],
+            json!(true)
+        );
+
+        let verify_resp = app
+            .oneshot(
+                Request::post("/api/v1/zk/verify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(proof_bytes))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(verify_resp.status(), StatusCode::OK);
+        let verify_bytes = axum::body::to_bytes(verify_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let verify_json: Value = serde_json::from_slice(&verify_bytes).unwrap();
+        assert_eq!(verify_json["valid"], json!(true));
     }
 }

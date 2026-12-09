@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-connectors"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -143,7 +143,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-cra"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-crypto"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64",
  "cradipa-ports",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-dpp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -177,7 +177,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-edge"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "cradipa-connectors",
@@ -190,6 +190,7 @@ dependencies = [
  "cradipa-ppwr",
  "cradipa-schema",
  "cradipa-vault",
+ "cradipa-zk",
  "serde",
  "serde_json",
  "tokio",
@@ -199,12 +200,13 @@ dependencies = [
 
 [[package]]
 name = "cradipa-federation"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "axum",
  "cradipa-crypto",
  "cradipa-ports",
  "cradipa-schema",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
@@ -215,7 +217,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-mcp"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-dpp",
  "cradipa-policy",
@@ -228,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-monitor"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -239,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-policy"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -250,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-ports"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-schema",
  "serde",
@@ -260,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-ppwr"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
@@ -271,7 +273,7 @@ dependencies = [
 
 [[package]]
 name = "cradipa-schema"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -280,13 +282,28 @@ dependencies = [
 
 [[package]]
 name = "cradipa-vault"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cradipa-ports",
  "cradipa-schema",
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cradipa-zk"
+version = "0.7.0"
+dependencies = [
+ "base64",
+ "cradipa-crypto",
+ "cradipa-ports",
+ "cradipa-ppwr",
+ "cradipa-schema",
+ "ed25519-dalek",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -1213,7 +1230,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.6.0"
+version = "0.7.0"
 
 [[package]]
 name = "zeroize"

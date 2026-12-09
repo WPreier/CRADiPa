@@ -665,3 +665,169 @@ pub trait ExternalProxyPort: Send + Sync {
         payload: &serde_json::Value,
     ) -> Result<serde_json::Value, PortError>;
 }
+
+// ============================================================================
+// 8. Stufe-2 Zero-Knowledge & WASM-Verifikations-Ports (ADR-0003 / ADR-0013)
+// ============================================================================
+
+/// Unterstützte Privacy-Preserving Beweisschaltungen (Guest-Programme für Commit-and-Prove / SP1 / Noir).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZkCircuitKind {
+    /// Beweist SBOM-/VEX-Konformität (0 aktive KEVs) gegen ein SBOM-Merkle-Commitment ohne Offenlegung der SBOM.
+    SbomVexCompliance,
+    /// Beweist PPWR Art. 24 Leervolumen-Konformität über ein ganzes Versand-Batch ohne Offenlegung einzelner Pakete.
+    PpwrArt24BatchCompliance,
+}
+
+/// Private SBOM-Komponente im lokalen Prover-Witness (verlässt niemals den Händler).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZkSbomComponentInput {
+    /// Komponentenname.
+    pub name: String,
+    /// Version.
+    pub version: String,
+    /// Optionale Package URL (PURL).
+    pub purl: Option<String>,
+    /// Optionale SHA-256-Prüfsumme.
+    pub sha256: Option<String>,
+}
+
+/// Privates VEX-Statement im lokalen Prover-Witness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ZkVexStatementInput {
+    /// CVE-Kennung.
+    pub cve_id: String,
+    /// OpenVEX-Status (`affected`, `not_affected`, `fixed`, `under_investigation`).
+    pub status: String,
+}
+
+/// Privater Witness für die CRA SBOM-/VEX-Beweisschaltung (bleibt 100 % lokal).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SbomVexProofWitness {
+    /// Produkt-GTIN.
+    pub gtin: String,
+    /// Geheime SBOM-Komponentenliste.
+    pub components: Vec<ZkSbomComponentInput>,
+    /// Zugehörige VEX-Aussagen.
+    pub vex_statements: Vec<ZkVexStatementInput>,
+    /// Öffentliche Liste aktiv ausgenutzter KEV-CVEs zum Prüfzeitpunkt.
+    pub active_kev_cves: Vec<String>,
+}
+
+/// Öffentliche, datensparsame Ausgaben der SBOM-/VEX-Beweisschaltung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SbomVexPublicOutputs {
+    /// Produkt-GTIN.
+    pub gtin: String,
+    /// Kanonischer SHA-256 Merkle-Root der privaten SBOM.
+    pub sbom_merkle_root_sha256: String,
+    /// SHA-256-Digest der verwendeten KEV-Liste.
+    pub kev_feed_digest_sha256: String,
+    /// Anzahl tatsächlich wirksamer, aktiv ausgenutzter Schwachstellen nach VEX-Filterung.
+    pub active_exploited_cve_count: u32,
+    /// `true`, wenn keine aktiv ausgenutzte Schwachstelle vorliegt (`== 0`).
+    pub compliant_no_active_kev: bool,
+    /// Grobes Größenband der Komponentenanzahl (z. B. `"1-9"`, `"10-99"`, `"100+"`) statt exakter Architektur.
+    pub component_count_band: String,
+}
+
+/// Privates Einzelpaket im PPWR-Batch-Witness (bleibt 100 % lokal).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PpwrShipmentWitnessItem {
+    /// Innenmaße des Versandkartons (mm).
+    pub carton_inner_mm: DimensionsMm,
+    /// Außenmaße der enthaltenen Verkaufsverpackungen (mm).
+    pub sales_boxes_mm: Vec<DimensionsMm>,
+}
+
+/// Privater Witness für die PPWR-Art.-24-Batch-Beweisschaltung (bleibt 100 % lokal).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PpwrBatchProofWitness {
+    /// Meldezeitraum (z. B. `"2027-Q1"`).
+    pub period_id: String,
+    /// Einzelne Versandvorgänge (werden niemals offengelegt).
+    pub shipments: Vec<PpwrShipmentWitnessItem>,
+}
+
+/// Öffentliche, datensparsame Ausgaben der PPWR-Art.-24-Batch-Beweisschaltung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PpwrBatchPublicOutputs {
+    /// Meldezeitraum.
+    pub period_id: String,
+    /// Kanonisches SHA-256 Merkle-Commitment über das private Versand-Batch.
+    pub batch_commitment_sha256: String,
+    /// Grobes Mengenband der Sendungen (z. B. `"1-99"`, `"100-999"`, `"1000+"`), schützt Umsatzzahlen.
+    pub shipment_count_band: String,
+    /// `true`, wenn sämtliche Sendungen die 50-%-Leervolumen-Grenze nach PPWR Art. 24 einhalten.
+    pub all_compliant_art24: bool,
+    /// Höchste beobachtete Leervolumen-Quote im Batch in Basispunkten (`5000` = `50.00 %`).
+    pub max_empty_space_bps: u32,
+    /// Anteil konformer Sendungen in Basispunkten (`10000` = `100.00 %`).
+    pub compliant_ratio_bps: u32,
+}
+
+/// Austauschbarer Beweis-Umschlag (kompatibel zu Commit-and-Prove, SP1 Groth16/PLONK & Noir UltraHonk).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZkProofEnvelope {
+    /// Verwendetes Beweissystem (z. B. `"cradipa-commit-ed25519-v1"`, künftig `"sp1-groth16-v1"`).
+    pub proof_system: String,
+    /// Ausgeführte Beweisschaltung.
+    pub circuit: ZkCircuitKind,
+    /// SHA-256-Verifikationsschlüssel (vkey) des deterministischen Guest-Programms.
+    pub program_vkey_sha256: String,
+    /// Aussteller-Identität (DID / EUBW).
+    pub issuer_did: String,
+    /// Öffentliche, datensparsame Beweis-Ausgaben (JSON).
+    pub public_outputs: serde_json::Value,
+    /// Base64url-kodierter kryptografischer Beweis bzw. Signatur-Nachweis.
+    pub proof_b64: String,
+    /// Erstellungszeitpunkt (RFC 3339 / UTC).
+    pub created_at_utc: String,
+}
+
+/// Ergebnis der unabhängigen Beweis-Verifikation (Edge, Browser-WASM, CLI).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ZkVerificationReport {
+    /// Ist der Beweis kryptografisch gültig?
+    pub valid: bool,
+    /// Beweissystem.
+    pub proof_system: String,
+    /// Geprüfte Schaltung.
+    pub circuit: ZkCircuitKind,
+    /// Verifikationsschlüssel des Guest-Programms.
+    pub program_vkey_sha256: String,
+    /// Aussteller-Identität.
+    pub issuer_did: String,
+    /// Geprüfte öffentliche Ausgaben.
+    pub public_outputs: serde_json::Value,
+}
+
+/// Austauschbarer Prover-Port (Stufe 2a Commit-and-Attest <-> Stufe 2b SP1 zkVM / Noir).
+pub trait ZkProverPort: Send + Sync {
+    /// Kennung des Prover-Backends.
+    fn backend_id(&self) -> &'static str;
+
+    /// Erzeugt einen datensparsamen CRA-SBOM-/VEX-Konformitätsbeweis.
+    fn prove_sbom_vex(
+        &self,
+        witness: &SbomVexProofWitness,
+        created_at_utc: &str,
+    ) -> Result<ZkProofEnvelope, PortError>;
+
+    /// Erzeugt einen datensparsamen PPWR-Art.-24-Batch-Konformitätsbeweis.
+    fn prove_ppwr_batch(
+        &self,
+        witness: &PpwrBatchProofWitness,
+        created_at_utc: &str,
+    ) -> Result<ZkProofEnvelope, PortError>;
+}
+
+/// Austauschbarer Verifier-Port (Edge, Föderation, Browser-WASM, CLI `cradipa-verify`).
+pub trait ZkVerifierPort: Send + Sync {
+    /// Kennung des Verifier-Backends.
+    fn backend_id(&self) -> &'static str;
+
+    /// Verifiziert einen [`ZkProofEnvelope`] kryptografisch ohne Zugriff auf private Zeugen.
+    fn verify_proof(&self, proof: &ZkProofEnvelope) -> Result<ZkVerificationReport, PortError>;
+}

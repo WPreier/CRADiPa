@@ -22,11 +22,14 @@
 
 use cradipa_ports::{
     AdvisoryFeedSource, AlertKind, ComplianceVault, EnisaReportStage, EnisaSrpReportDraft,
-    IncidentReportExporter, MonitoringMatch, PortError, SecurityOrSafetyAlert,
+    ExternalProxyPort, IncidentReportExporter, MonitoringMatch, PortError, SecurityOrSafetyAlert,
 };
 use cradipa_schema::{ComplianceEnvelope, ShopRole};
 use serde::Deserialize;
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
+use std::time::Duration;
 
 // ============================================================================
 // 1. Austauschbare Feed-Adapter (Static, OASIS CSAF 2.0, EU Safety Gate)
@@ -445,6 +448,158 @@ fn format_rfc3339_utc(dt: UtcDateTime) -> String {
     )
 }
 
+// ============================================================================
+// 4. Austauschbare Proxy- & HTTP-Feed-Adapter (ADR-0008 / ADR-0012)
+// ============================================================================
+
+/// Erwartetes JSON-Format eines über [`ExternalProxyPort`] bezogenen Advisory-Feeds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedFormat {
+    /// OASIS CSAF 2.0 / 2.1 Dokument.
+    Csaf20,
+    /// EU Safety Gate Rückrufliste.
+    SafetyGateJson,
+}
+
+/// Austauschbarer [`AdvisoryFeedSource`]-Adapter über jeden beliebigen [`ExternalProxyPort`].
+///
+/// Ermöglicht den nahtlosen Anschluss von internen Unternehmens-Proxies, Caching-Sidecars,
+/// mTLS-Gateways oder Live-HTTP-Feeds ohne Kopplung an eine bestimmte HTTP-Bibliothek.
+pub struct ProxyAdvisoryFeedAdapter {
+    feed_id: String,
+    operation: String,
+    format: FeedFormat,
+    proxy: Arc<dyn ExternalProxyPort>,
+}
+
+impl ProxyAdvisoryFeedAdapter {
+    /// Erzeugt einen neuen Proxy-Feed-Adapter für das gewünschte Format.
+    #[must_use]
+    pub fn new(
+        feed_id: impl Into<String>,
+        operation: impl Into<String>,
+        format: FeedFormat,
+        proxy: Arc<dyn ExternalProxyPort>,
+    ) -> Self {
+        Self {
+            feed_id: feed_id.into(),
+            operation: operation.into(),
+            format,
+            proxy,
+        }
+    }
+}
+
+impl AdvisoryFeedSource for ProxyAdvisoryFeedAdapter {
+    fn feed_id(&self) -> &str {
+        &self.feed_id
+    }
+
+    fn fetch_alerts(&self) -> Result<Vec<SecurityOrSafetyAlert>, PortError> {
+        let json_val = self.proxy.invoke(&self.operation, &serde_json::json!({}))?;
+        let raw = serde_json::to_string(&json_val).map_err(|err| PortError::AdapterFailure {
+            adapter: self.feed_id.clone(),
+            detail: format!("Proxy-Antwort konnte nicht serialisiert werden: {err}"),
+        })?;
+        match self.format {
+            FeedFormat::Csaf20 => {
+                CsafFeedAdapter::from_json(self.feed_id.clone(), raw).fetch_alerts()
+            }
+            FeedFormat::SafetyGateJson => {
+                SafetyGateFeedAdapter::from_json(self.feed_id.clone(), raw).fetch_alerts()
+            }
+        }
+    }
+}
+
+/// Schlanker, reiner Rust HTTP/1.1 GET-Proxy-Client (`ExternalProxyPort`, ohne C-/TLS-Abhängigkeiten).
+///
+/// Gedacht für interne Sidecar-/Reverse-Proxies (z. B. Caddy/Nginx/Traefik mit TLS-Terminierung
+/// & lokalem Caching für BSI-CSAF- oder EU-Safety-Gate-Feeds). Für direktes HTTPS kann jeder
+/// andere Adapter denselben [`ExternalProxyPort`] implementieren.
+#[derive(Debug, Clone)]
+pub struct HttpJsonGetProxy {
+    authority: String,
+    timeout: Duration,
+}
+
+impl HttpJsonGetProxy {
+    /// Erstellt einen HTTP-Proxy-Client für eine Ziel-Adresse (`"127.0.0.1:8080"`).
+    #[must_use]
+    pub fn new(authority: impl Into<String>, timeout: Duration) -> Self {
+        Self {
+            authority: authority.into(),
+            timeout,
+        }
+    }
+}
+
+impl ExternalProxyPort for HttpJsonGetProxy {
+    fn service_name(&self) -> &'static str {
+        "http-json-get-proxy"
+    }
+
+    fn invoke(
+        &self,
+        operation: &str,
+        _payload: &serde_json::Value,
+    ) -> Result<serde_json::Value, PortError> {
+        let path = if operation.starts_with('/') {
+            operation.to_string()
+        } else {
+            format!("/{operation}")
+        };
+
+        let mut stream =
+            TcpStream::connect(&self.authority).map_err(|err| PortError::UpstreamUnavailable {
+                service: self.authority.clone(),
+                detail: format!("TCP-Verbindung fehlgeschlagen: {err}"),
+            })?;
+        let _ = stream.set_read_timeout(Some(self.timeout));
+        let _ = stream.set_write_timeout(Some(self.timeout));
+
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\nConnection: close\r\n\r\n",
+            self.authority
+        );
+        stream
+            .write_all(req.as_bytes())
+            .map_err(|err| PortError::UpstreamUnavailable {
+                service: self.authority.clone(),
+                detail: format!("HTTP-Anfrage konnte nicht gesendet werden: {err}"),
+            })?;
+
+        let mut raw_response = String::new();
+        stream
+            .read_to_string(&mut raw_response)
+            .map_err(|err| PortError::UpstreamUnavailable {
+                service: self.authority.clone(),
+                detail: format!("HTTP-Antwort konnte nicht gelesen werden: {err}"),
+            })?;
+
+        let (header_part, body_part) =
+            raw_response
+                .split_once("\r\n\r\n")
+                .ok_or_else(|| PortError::UpstreamUnavailable {
+                    service: self.authority.clone(),
+                    detail: "Ungültige HTTP-Antwort (Header-Trennzeichen fehlt)".to_string(),
+                })?;
+
+        let status_line = header_part.lines().next().unwrap_or_default();
+        if !status_line.contains(" 200 ") {
+            return Err(PortError::UpstreamUnavailable {
+                service: self.authority.clone(),
+                detail: format!("Unerwarteter HTTP-Status: {status_line}"),
+            });
+        }
+
+        serde_json::from_str(body_part).map_err(|err| PortError::AdapterFailure {
+            adapter: self.service_name().to_string(),
+            detail: format!("Ungültiges JSON in Proxy-Antwort: {err}"),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,5 +710,62 @@ mod tests {
         assert_eq!(draft.deadline_notification_72h_utc, "2027-01-02T14:30:00Z");
         assert_eq!(draft.deadline_final_14d_utc, "2027-01-13T14:30:00Z");
         assert!(draft.actively_exploited);
+    }
+
+    #[test]
+    fn fetches_csaf_feed_through_interchangeable_http_proxy_port() {
+        use std::net::TcpListener;
+        use std::thread;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("Lokaler Mock-Port muss binden");
+        let addr = listener.local_addr().unwrap();
+
+        let csaf_body = r#"{
+            "document": {
+                "title": "Live Proxy CSAF Advisory",
+                "tracking": { "current_release_date": "2026-12-09T00:30:00Z" }
+            },
+            "vulnerabilities": [
+                {
+                    "cve": "CVE-2026-55555",
+                    "actively_exploited": true,
+                    "affected_gtins": ["4023125030574"],
+                    "vex_status": "affected",
+                    "summary": "Live-Proxy-Test-Schwachstelle für FRITZ!Box 7690"
+                }
+            ]
+        }"#;
+
+        let server_handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    csaf_body.len(),
+                    csaf_body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let proxy: Arc<dyn ExternalProxyPort> = Arc::new(HttpJsonGetProxy::new(
+            addr.to_string(),
+            Duration::from_secs(2),
+        ));
+        let feed: Arc<dyn AdvisoryFeedSource> = Arc::new(ProxyAdvisoryFeedAdapter::new(
+            "live-csaf-proxy",
+            "/.well-known/csaf/advisory.json",
+            FeedFormat::Csaf20,
+            proxy,
+        ));
+
+        let vault = load_seeded_vault();
+        let matches = scan_vault_against_feeds(&vault, &[feed]).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].gtin, "4023125030574");
+        assert_eq!(matches[0].alert.alert_id, "CVE-2026-55555");
+
+        server_handle.join().unwrap();
     }
 }

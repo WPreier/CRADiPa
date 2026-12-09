@@ -29,22 +29,23 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.6.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.7.0)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz- & Prüf-Automation (kein Shell/Python!)
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
-│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0012)
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0013)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
 │   ├── cradipa-connectors/           # Austauschbare Katalog-Adapter (CSV/JTL-Ameise, CCE-JSON) hinter CatalogSource
 │   ├── cradipa-crypto/               # Stufe-1 Privacy-Adapter: Ed25519, SD-JWT (RFC 9901), Selective Disclosure & Merkle-Proofs
-│   ├── cradipa-federation/           # Föderiertes GTIN Compliance Commons: Content-Addressing, Trust-Tiers, Quorum & HTTP-Sync
-│   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate Monitoring + ENISA-SRP 24h/72h/14d Export
+│   ├── cradipa-federation/           # Föderiertes GTIN Commons: In-Memory, JSON-File & SQLite WAL Adapter + HTTP-Sync
+│   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate + HTTP-Proxy + ENISA-SRP (24h/72h/14d)
+│   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24), WASM-fähiger Verifier & CLI cradipa-verify
 │   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
 │   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2), OpenVEX 0.2 & SHA-256 Commitments
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & Registry-Proxy
-│   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (reines Rust OPA/Rego)
+│   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (19 EU-/Länder-Rego-Regeln)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, Monitoring, GS1-Resolver & MCP-Proxy
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, ZK, Monitoring, GS1-Resolver & MCP-Proxy
 ├── docs/
 │   └── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
 ├── web/
@@ -63,13 +64,13 @@ CRADiPa/
 - **[00 – Inhaltsverzeichnis & Lesepfade](docs/handbook/00-index.md)**
 - **[01 – Einführung & EU-Gesetze einfach erklärt](docs/handbook/01-einfuehrung-und-gesetze-einfach-erklaert.md)** (mit Rechenbeispielen an realen Produkten)
 - **[02 – Alle Technologien einfach erklärt](docs/handbook/02-technologien-einfach-erklaert.md)** (Schulklassen-Analogien zu Rust, Ports/MCP, Rego, SQLite, Ed25519, SD-JWT, Merkle, ZKP, Föderation & WCAG)
-- **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 14 Crates, Endpunkte, Austauschbarkeits-Nachweis)
+- **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 15 Crates, Endpunkte, Austauschbarkeits-Nachweis)
 - **[04 – Durchsuchbares Glossar (A–Z)](docs/handbook/04-glossar-a-bis-z.md)**
 
 ### Geplante Erweiterung nach Stufenplan
 - **Phase 1 Abschluss (Pilot-Shop):** Konkreter erster Shop-/WaWi-Proxy-Connector (JTL-Wawi / Shopware 6 / Shopify / WooCommerce) sobald Pilot-Shop feststeht.
-- **Phase 2b Abschluss:** Persistenter SQLite/Postgres-Adapter für `cradipa-federation` & Live-HTTP-Feed-Proxy für CSAF/EU-Safety-Gate.
-- **Phase 3:** `cradipa-zk` (`SP1` zkVM / `Noir`), WASM-Verifier, EU DPP Registry & EUBW Adapter.
+- **Phase 3 Ausbau:** Stufe-2b `Sp1ZkVmBackend` / `NoirUltraHonkBackend` hinter `ZkProverPort`/`ZkVerifierPort`, `wasm-pack` Browser-Bundle, EU DPP Registry Live-API (EN 18222) & EUBW/eIDAS-2.0-Anbindung.
+- **Phase 4:** Security-Fuzzing (`cargo-fuzz`), finale harmonisierte CRA-/PPWR-Policy-Packs & Release `v1.0.0`.
 
 ---
 

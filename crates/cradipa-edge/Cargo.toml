@@ -23,6 +23,7 @@ cradipa-ports = { path = "../cradipa-ports" }
 cradipa-ppwr = { path = "../cradipa-ppwr" }
 cradipa-schema = { path = "../cradipa-schema" }
 cradipa-vault = { path = "../cradipa-vault" }
+cradipa-zk = { path = "../cradipa-zk" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

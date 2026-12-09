@@ -5,12 +5,17 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Föderiertes GTIN Compliance Commons (ADR-0004): Content-Addressed Cards, Trust-Tier-Quorum & HTTP-Node-Sync"
+description = "Föderiertes GTIN Compliance Commons (ADR-0004/0011): Content-Addressed Cards, Trust-Tier-Quorum, persistente Adapter (JSON/SQLite) & HTTP-Node-Sync"
+
+[features]
+default = []
+sqlite = ["dep:rusqlite"]
 
 [dependencies]
 axum = { workspace = true }
 cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
+rusqlite = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
