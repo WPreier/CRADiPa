@@ -19,11 +19,11 @@ rusqlite = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tokio = { workspace = true }
 tower-http = { workspace = true }
 
 [dev-dependencies]
 cradipa-crypto = { path = "../cradipa-crypto" }
-tokio = { workspace = true }
 tower = { workspace = true }
 
 [lints]

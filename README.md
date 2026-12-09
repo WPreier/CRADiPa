@@ -29,25 +29,29 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.8.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.9.0)
+├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
-│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0014)
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0015)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
-│   ├── cradipa-connectors/           # Austauschbare Katalog-Adapter (CSV/JTL-Ameise, CCE-JSON) hinter CatalogSource
+│   ├── cradipa-connectors/           # Katalog-Adapter (CSV/JTL-Ameise, JSON, Shopware 6, WooCommerce, Shopify Webhooks + HMAC)
 │   ├── cradipa-crypto/               # Ed25519, SD-JWT (RFC 9901), Merkle-Proofs & EUBW/eIDAS-2.0/did:web Trust-Anchor-Resolver
-│   ├── cradipa-federation/           # Föderiertes GTIN Commons: In-Memory, JSON-File & SQLite WAL Adapter + HTTP-Sync
+│   ├── cradipa-federation/           # Föderiertes GTIN Commons (Server-Binary + Library: In-Memory, JSON-File & SQLite WAL + HTTP-Sync)
 │   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate + HTTP-Proxy + ENISA-SRP (24h/72h/14d)
-│   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24), WASM-fähiger Verifier & CLI cradipa-verify
+│   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24) & CLI cradipa-verify
+│   ├── cradipa-wasm/                 # Echtes WebAssembly (wasm32-unknown-unknown) Browser-Verifier-Modul (Ed25519/SD-JWT/ZK/GTIN)
 │   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
 │   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2 + Dogfooding eigener SBOM), OpenVEX 0.2 & SHA-256 Commitments
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & EN 18222 EU-DPP-Registry-Proxy
 │   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (19 EU-/Länder-Rego-Regeln)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, EUBW-Trust, ZK, Monitoring, GS1 & MCP
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, EUBW, ZK, Webhooks, GS1 & MCP
+├── integrations/
+│   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
 ├── sbom/
-│   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2) für CRADiPa selbst
+│   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 133 Komponenten)
 ├── docs/
 │   └── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
 ├── web/
@@ -66,7 +70,7 @@ CRADiPa/
 - **[00 – Inhaltsverzeichnis & Lesepfade](docs/handbook/00-index.md)**
 - **[01 – Einführung & EU-Gesetze einfach erklärt](docs/handbook/01-einfuehrung-und-gesetze-einfach-erklaert.md)** (mit Rechenbeispielen an realen Produkten)
 - **[02 – Alle Technologien einfach erklärt](docs/handbook/02-technologien-einfach-erklaert.md)** (Schulklassen-Analogien zu Rust, Ports/MCP, Rego, SQLite, Ed25519, SD-JWT, Merkle, ZKP, Föderation & WCAG)
-- **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 15 Crates, Endpunkte, Austauschbarkeits-Nachweis)
+- **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 16 Crates, Endpunkte, Austauschbarkeits-Nachweis)
 - **[04 – Durchsuchbares Glossar (A–Z)](docs/handbook/04-glossar-a-bis-z.md)**
 
 ### Geplante Erweiterung nach Stufenplan
@@ -89,6 +93,9 @@ cargo xtask check
 
 # Eigene BSI-TR-03183-2 CycloneDX-1.6-SBOM reproduzierbar neu erzeugen
 cargo xtask sbom
+
+# Schnellstart der kompletten Demo-Umgebung (Edge + Federation + Widget) via Docker Compose
+docker compose up --build
 
 # Alternativ direkt mit Cargo
 cargo test --workspace

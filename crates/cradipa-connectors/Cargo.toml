@@ -5,14 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Austauschbare Webshop- & WaWi-Konnektoren (CSV/JTL-Ameise, JSON, künftig Shopify/Shopware/JTL-API) hinter CatalogSource"
+description = "Austauschbare Webshop- & WaWi-Konnektoren (CSV/JTL-Ameise, JSON, Shopware 6, WooCommerce, Shopify Webhooks) hinter CatalogSource"
 
 [dependencies]
+base64 = { workspace = true }
 cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
 csv = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 
 [lints]
 workspace = true

@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+# Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+#
+# Schnellstart für lokale Live-Demo & Pilot-Tests (Edge + Federation + Storefront-Widget):
+#   docker compose up --build
+
+services:
+  cradipa-edge:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cradipa-edge
+    ports:
+      - "8787:8787"
+    environment:
+      CRADIPA_BIND: "0.0.0.0:8787"
+      CRADIPA_VAULT_BACKEND: "sqlite"
+      CRADIPA_VAULT_PATH: "/data/cradipa-vault.db"
+      CRADIPA_SEED_JSON: "/app/fixtures/cce-v0.1-vectors.json"
+      CRADIPA_RESOLVER_BASE_URL: "http://127.0.0.1:8787"
+      CRADIPA_ISSUER_DID: "did:web:pilot-shop.eu"
+    volumes:
+      - cradipa-edge-data:/data
+    restart: unless-stopped
+
+  cradipa-federation:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cradipa-federation
+    entrypoint: ["/usr/local/bin/cradipa-federation"]
+    ports:
+      - "8788:8788"
+    environment:
+      CRADIPA_FEDERATION_BIND: "0.0.0.0:8788"
+      CRADIPA_FEDERATION_NODE_ID: "node-eu-pilot.cradipa.eu"
+      CRADIPA_FEDERATION_BACKEND: "sqlite"
+      CRADIPA_FEDERATION_PATH: "/data/cradipa-federation.db"
+    volumes:
+      - cradipa-federation-data:/data
+    restart: unless-stopped
+
+  passport-widget-demo:
+    image: nginx:1.27-alpine
+    container_name: cradipa-widget-demo
+    ports:
+      - "8080:80"
+    volumes:
+      - ./web/passport-widget:/usr/share/nginx/html:ro
+    restart: unless-stopped
+
+volumes:
+  cradipa-edge-data:
+  cradipa-federation-data:

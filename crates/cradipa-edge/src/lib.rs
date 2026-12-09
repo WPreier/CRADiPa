@@ -25,7 +25,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use cradipa_connectors::CsvCatalogAdapter;
+use cradipa_connectors::{
+    CsvCatalogAdapter, parse_shopify_product_webhook, verify_shopify_hmac_sha256,
+};
 use cradipa_crypto::verify_sd_jwt_with_trust_anchor;
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_monitor::scan_vault_against_feeds;
@@ -85,6 +87,7 @@ pub fn build_router(services: EdgeServices) -> Router {
             get(handle_list_products).post(handle_upsert_product),
         )
         .route("/api/v1/import/csv", post(handle_import_csv))
+        .route("/api/v1/webhooks/shopify", post(handle_shopify_webhook))
         .route("/api/v1/products/{gtin}", get(handle_get_private_product))
         .route(
             "/api/v1/public/passport/{gtin}",
@@ -179,6 +182,41 @@ async fn handle_import_csv(
     }
     Ok(Json(json!({
         "source": adapter.source_id(),
+        "imported_count": imported.len(),
+        "gtins": imported
+    })))
+}
+
+async fn handle_shopify_webhook(
+    State(svc): State<EdgeServices>,
+    headers: HeaderMap,
+    raw_body: String,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if let Ok(secret) = std::env::var("CRADIPA_SHOPIFY_WEBHOOK_SECRET")
+        && !secret.is_empty()
+    {
+        let provided = headers
+            .get("X-Shopify-Hmac-Sha256")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !verify_shopify_hmac_sha256(secret.as_bytes(), raw_body.as_bytes(), provided) {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Ungültige Shopify HMAC-SHA256 Webhook-Signatur" })),
+            ));
+        }
+    }
+
+    let envelopes = parse_shopify_product_webhook(&raw_body, &svc.resolver_base_url, "EU")
+        .map_err(bad_request_err)?;
+    let mut imported = Vec::with_capacity(envelopes.len());
+    for env in envelopes {
+        let g = env.product_identity.gtin.clone();
+        svc.vault.upsert_envelope(env).map_err(bad_request_err)?;
+        imported.push(g);
+    }
+    Ok(Json(json!({
+        "source": "shopify-webhook",
         "imported_count": imported.len(),
         "gtins": imported
     })))
@@ -1120,5 +1158,35 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["assurance_level"], json!("eubw_qeseal_high"));
         assert_eq!(body["legal_name"], json!("Test Shop EU GmbH"));
+    }
+
+    #[tokio::test]
+    async fn ingests_shopify_product_webhook_into_local_vault() {
+        let app = test_app();
+        let payload = json!({
+            "title": "AVM FRITZ!Box 7690",
+            "vendor": "AVM GmbH",
+            "variants": [
+                { "barcode": "4023125030574", "sku": "20003057", "title": "Default Title" }
+            ]
+        });
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/webhooks/shopify")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["imported_count"], json!(1));
+        assert_eq!(body["gtins"][0], json!("4023125030574"));
     }
 }

@@ -10,7 +10,9 @@
 //! künftige Proxy-Adapter für JTL-Wawi, Shopify, Shopware 6 und WooCommerce) strikt
 //! hinter dem austauschbaren [`CatalogSource`]-Port aus `cradipa-ports`.
 
-use cradipa_ports::{CatalogSource, PortError};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use cradipa_ports::{CatalogSource, ExternalProxyPort, PortError};
 use cradipa_schema::{
     AttestationMode, BatteryRegulationInfo, CCE_VERSION, ComplianceEnvelope, CraCategory,
     CraDigitalSecurity, DimensionsMm, DppPhysicalCircularity, EconomicOperator, EconomicOperators,
@@ -18,7 +20,9 @@ use cradipa_schema::{
     ShopRole, TrustAndProofs, TrustTier, VexStatus, gtin,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 // ============================================================================
 // Adapter 1: Universeller CSV-Importer (kompatibel mit Excel / JTL-Ameise / ERP)
@@ -300,6 +304,404 @@ impl CatalogSource for JsonCatalogAdapter {
     }
 }
 
+// ============================================================================
+// Adapter 3: Shopware 6 Admin-API Proxy-Adapter (100 % PHP-frei, WP 2.3)
+// ============================================================================
+
+/// Austauschbarer Shopware-6-Katalog-Adapter über jeden [`ExternalProxyPort`] (ohne PHP!).
+pub struct Shopware6CatalogProxy {
+    proxy: Arc<dyn ExternalProxyPort>,
+    resolver_base_url: String,
+    default_manufacturer_country: String,
+}
+
+impl Shopware6CatalogProxy {
+    /// Erzeugt einen neuen Shopware-6-Katalog-Proxy.
+    #[must_use]
+    pub fn new(
+        proxy: Arc<dyn ExternalProxyPort>,
+        resolver_base_url: impl Into<String>,
+        default_manufacturer_country: impl Into<String>,
+    ) -> Self {
+        Self {
+            proxy,
+            resolver_base_url: resolver_base_url.into(),
+            default_manufacturer_country: default_manufacturer_country.into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct Shopware6ProductList {
+    #[serde(default)]
+    data: Vec<Shopware6Product>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Shopware6Product {
+    ean: Option<String>,
+    name: String,
+    product_number: Option<String>,
+    length: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+    manufacturer: Option<Shopware6Manufacturer>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Shopware6Manufacturer {
+    name: String,
+}
+
+impl CatalogSource for Shopware6CatalogProxy {
+    fn source_id(&self) -> &'static str {
+        "shopware6-proxy"
+    }
+
+    fn fetch_envelopes(&self) -> Result<Vec<ComplianceEnvelope>, PortError> {
+        let val = self
+            .proxy
+            .invoke("/api/product", &serde_json::json!({ "limit": 500 }))?;
+        let parsed: Shopware6ProductList =
+            serde_json::from_value(val).map_err(|err| PortError::AdapterFailure {
+                adapter: self.source_id().to_string(),
+                detail: format!("Ungültige Shopware-6-Antwort: {err}"),
+            })?;
+
+        let mut out = Vec::new();
+        for item in parsed.data {
+            let Some(ean) = item.ean.filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            let dims = match (item.length, item.width, item.height) {
+                (Some(l), Some(w), Some(h)) if l > 0.0 && w > 0.0 && h > 0.0 => {
+                    Some(DimensionsMm { l, w, h })
+                }
+                _ => None,
+            };
+            let manufacturer_name = item
+                .manufacturer
+                .map_or_else(|| "Unbekannter Hersteller".to_string(), |m| m.name);
+            out.push(build_draft_envelope(
+                "shopware6",
+                &ean,
+                item.name,
+                item.product_number,
+                manufacturer_name,
+                &self.default_manufacturer_country,
+                dims,
+                &self.resolver_base_url,
+            )?);
+        }
+        Ok(out)
+    }
+}
+
+// ============================================================================
+// Adapter 4: WooCommerce REST-v3 Proxy-Adapter (100 % PHP-frei, WP 2.3)
+// ============================================================================
+
+/// Austauschbarer WooCommerce-REST-v3-Adapter über jeden [`ExternalProxyPort`].
+pub struct WooCommerceCatalogProxy {
+    proxy: Arc<dyn ExternalProxyPort>,
+    resolver_base_url: String,
+    default_manufacturer_country: String,
+}
+
+impl WooCommerceCatalogProxy {
+    /// Erzeugt einen neuen WooCommerce-Katalog-Proxy.
+    #[must_use]
+    pub fn new(
+        proxy: Arc<dyn ExternalProxyPort>,
+        resolver_base_url: impl Into<String>,
+        default_manufacturer_country: impl Into<String>,
+    ) -> Self {
+        Self {
+            proxy,
+            resolver_base_url: resolver_base_url.into(),
+            default_manufacturer_country: default_manufacturer_country.into(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct WooProduct {
+    name: String,
+    sku: Option<String>,
+    global_unique_id: Option<String>,
+    dimensions: Option<WooDimensions>,
+    #[serde(default)]
+    meta_data: Vec<WooMeta>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WooDimensions {
+    length: Option<String>,
+    width: Option<String>,
+    height: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WooMeta {
+    key: String,
+    value: serde_json::Value,
+}
+
+impl CatalogSource for WooCommerceCatalogProxy {
+    fn source_id(&self) -> &'static str {
+        "woocommerce-rest-proxy"
+    }
+
+    fn fetch_envelopes(&self) -> Result<Vec<ComplianceEnvelope>, PortError> {
+        let val = self
+            .proxy
+            .invoke("/wp-json/wc/v3/products", &serde_json::json!({}))?;
+        let items: Vec<WooProduct> =
+            serde_json::from_value(val).map_err(|err| PortError::AdapterFailure {
+                adapter: self.source_id().to_string(),
+                detail: format!("Ungültige WooCommerce-Antwort: {err}"),
+            })?;
+
+        let mut out = Vec::new();
+        for item in items {
+            let gtin_val = item
+                .global_unique_id
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    item.meta_data
+                        .iter()
+                        .find(|m| matches!(m.key.as_str(), "_gtin" | "_ean" | "gtin"))
+                        .and_then(|m| m.value.as_str().map(ToString::to_string))
+                });
+            let Some(gtin_code) = gtin_val else {
+                continue;
+            };
+            let manufacturer = item
+                .meta_data
+                .iter()
+                .find(|m| matches!(m.key.as_str(), "_manufacturer" | "brand"))
+                .and_then(|m| m.value.as_str().map(ToString::to_string))
+                .unwrap_or_else(|| "Unbekannter Hersteller".to_string());
+
+            // WooCommerce speichert Maße standardmäßig in Zentimetern -> Umrechnung in mm
+            let dims = item.dimensions.and_then(|d| {
+                let l = d.length?.parse::<f64>().ok()? * 10.0;
+                let w = d.width?.parse::<f64>().ok()? * 10.0;
+                let h = d.height?.parse::<f64>().ok()? * 10.0;
+                (l > 0.0 && w > 0.0 && h > 0.0).then_some(DimensionsMm { l, w, h })
+            });
+
+            out.push(build_draft_envelope(
+                "woocommerce",
+                &gtin_code,
+                item.name,
+                item.sku,
+                manufacturer,
+                &self.default_manufacturer_country,
+                dims,
+                &self.resolver_base_url,
+            )?);
+        }
+        Ok(out)
+    }
+}
+
+// ============================================================================
+// Adapter 5: Shopify Webhook-Parser & HMAC-SHA256 Signaturprüfung (WP 1.3)
+// ============================================================================
+
+#[derive(Debug, Deserialize)]
+struct ShopifyWebhookProduct {
+    title: String,
+    vendor: Option<String>,
+    #[serde(default)]
+    variants: Vec<ShopifyVariant>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShopifyVariant {
+    barcode: Option<String>,
+    sku: Option<String>,
+    title: Option<String>,
+}
+
+/// Berechnet die Base64-kodierte RFC-2104-HMAC-SHA256-Signatur (Shopify `X-Shopify-Hmac-Sha256`).
+#[must_use]
+pub fn compute_shopify_hmac_sha256_b64(secret: &[u8], body: &[u8]) -> String {
+    let mut key_block = [0u8; 64];
+    if secret.len() > 64 {
+        let digest = Sha256::digest(secret);
+        key_block[..32].copy_from_slice(&digest);
+    } else {
+        key_block[..secret.len()].copy_from_slice(secret);
+    }
+
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= key_block[i];
+        opad[i] ^= key_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(body);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let mac = outer.finalize();
+    BASE64_STD.encode(mac)
+}
+
+/// Prüft eine Shopify-Webhook-Signatur (`X-Shopify-Hmac-Sha256`) zeitkonstant.
+#[must_use]
+pub fn verify_shopify_hmac_sha256(secret: &[u8], body: &[u8], header_b64: &str) -> bool {
+    let expected = compute_shopify_hmac_sha256_b64(secret, body);
+    let a = expected.as_bytes();
+    let b = header_b64.trim().as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Parst einen Shopify `products/create` oder `products/update` Webhook-Payload in
+/// validierte CRADiPa-Entwurfs-Envelopes (`TrustTier::Tier0UnverifiedDraft`).
+pub fn parse_shopify_product_webhook(
+    raw_json: &str,
+    resolver_base_url: &str,
+    default_manufacturer_country: &str,
+) -> Result<Vec<ComplianceEnvelope>, PortError> {
+    let product: ShopifyWebhookProduct =
+        serde_json::from_str(raw_json).map_err(|err| PortError::InvalidInput {
+            port: "CatalogSource",
+            detail: format!("Ungültiges Shopify-Webhook-JSON: {err}"),
+        })?;
+    let vendor = product
+        .vendor
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "Unbekannter Hersteller".to_string());
+
+    let mut out = Vec::new();
+    for variant in product.variants {
+        let Some(barcode) = variant.barcode.filter(|s| !s.trim().is_empty()) else {
+            continue;
+        };
+        let full_name = match variant.title.as_deref() {
+            Some(t) if !t.is_empty() && t != "Default Title" => {
+                format!("{} ({t})", product.title)
+            }
+            _ => product.title.clone(),
+        };
+        out.push(build_draft_envelope(
+            "shopify",
+            &barcode,
+            full_name,
+            variant.sku,
+            vendor.clone(),
+            default_manufacturer_country,
+            None,
+            resolver_base_url,
+        )?);
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_draft_envelope(
+    source_prefix: &str,
+    raw_gtin: &str,
+    name: String,
+    mpn: Option<String>,
+    manufacturer_name: String,
+    manufacturer_country: &str,
+    dimensions_mm: Option<DimensionsMm>,
+    resolver_base_url: &str,
+) -> Result<ComplianceEnvelope, PortError> {
+    let gtin_clean = raw_gtin.trim().to_string();
+    let dl = gtin::build_gs1_digital_link(resolver_base_url, &gtin_clean).map_err(|err| {
+        PortError::InvalidInput {
+            port: "CatalogSource",
+            detail: err.to_string(),
+        }
+    })?;
+
+    Ok(ComplianceEnvelope {
+        envelope_version: CCE_VERSION.to_string(),
+        id: format!("urn:cradipa:cce:{source_prefix}-{gtin_clean}"),
+        product_identity: ProductIdentity {
+            gtin: gtin_clean,
+            name,
+            mpn: mpn.filter(|s| !s.trim().is_empty()),
+            gs1_digital_link: Some(dl),
+            granularity: Granularity::Model,
+            eu_dpp_registry_uid: None,
+            shop_role: ShopRole::Distributor,
+        },
+        economic_operators: EconomicOperators {
+            manufacturer: EconomicOperator {
+                name: manufacturer_name,
+                country_iso2: manufacturer_country.to_uppercase(),
+                postal_address: None,
+                electronic_address: None,
+                eubw_did: None,
+            },
+            eu_responsible_person: None,
+        },
+        cra_digital_security: CraDigitalSecurity {
+            applicable: true,
+            category: CraCategory::Default,
+            ce_marked: None,
+            eu_doc_ref: None,
+            support_period_end: None,
+            sbom_commitment: None,
+            vex_status: VexStatus {
+                standard: "none".to_string(),
+                last_checked: None,
+                active_exploited_cves: 0,
+                advisory_feed_uri: None,
+            },
+        },
+        dpp_physical_circularity: DppPhysicalCircularity {
+            espr_scope: EsprScope::ElectronicsIctPlanned,
+            battery_regulation: BatteryRegulationInfo {
+                contains_battery: false,
+                battery_type: None,
+                capacity_wh: None,
+                user_replaceable_art11: None,
+                battery_passport_uri: None,
+            },
+            eprel_id: None,
+            repairability_score_fr: None,
+            spare_parts_years: None,
+            weee_applicable: true,
+            weee_registered_countries: Vec::new(),
+        },
+        ppwr_packaging: PpwrPackaging {
+            sales_packaging_components: Vec::new(),
+            dimensions_mm,
+            ppwr_doc_ref: None,
+            sorting_labels: BTreeMap::new(),
+        },
+        gpsr_safety: GpsrSafety {
+            warnings: Vec::new(),
+        },
+        trust_and_proofs: TrustAndProofs {
+            trust_tier: TrustTier::Tier0UnverifiedDraft,
+            attestation_mode: AttestationMode::None,
+            verifiable_credential_jwt: None,
+            zk_proof_ref: None,
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -352,5 +754,89 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country
 
         let broken_json = JsonCatalogAdapter::from_json("{not valid json[[[");
         assert!(broken_json.fetch_envelopes().is_err());
+    }
+
+    #[test]
+    fn imports_from_shopware6_woocommerce_proxies_and_verified_shopify_webhook() {
+        struct MockShopProxy;
+        impl ExternalProxyPort for MockShopProxy {
+            fn service_name(&self) -> &'static str {
+                "mock-ecommerce-proxy"
+            }
+
+            fn invoke(
+                &self,
+                operation: &str,
+                _payload: &serde_json::Value,
+            ) -> Result<serde_json::Value, PortError> {
+                match operation {
+                    "/api/product" => Ok(serde_json::json!({
+                        "data": [
+                            {
+                                "ean": "4023125030574",
+                                "name": "AVM FRITZ!Box 7690",
+                                "productNumber": "20003057",
+                                "length": 295.0,
+                                "width": 240.0,
+                                "height": 85.0,
+                                "manufacturer": { "name": "AVM GmbH" }
+                            }
+                        ]
+                    })),
+                    "/wp-json/wc/v3/products" => Ok(serde_json::json!([
+                        {
+                            "name": "Logitech MX Master 3S",
+                            "sku": "910-006559",
+                            "global_unique_id": "5099206103726",
+                            "dimensions": { "length": "17.5", "width": "14.0", "height": "6.0" },
+                            "meta_data": [{ "key": "_manufacturer", "value": "Logitech Europe S.A." }]
+                        }
+                    ])),
+                    other => Err(PortError::NotFound(other.to_string())),
+                }
+            }
+        }
+
+        let proxy: Arc<dyn ExternalProxyPort> = Arc::new(MockShopProxy);
+
+        // 1. Shopware 6 Proxy
+        let sw = Shopware6CatalogProxy::new(Arc::clone(&proxy), "https://id.cradipa.eu", "DE");
+        let sw_items = sw.fetch_envelopes().unwrap();
+        assert_eq!(sw_items.len(), 1);
+        assert_eq!(sw_items[0].product_identity.gtin, "4023125030574");
+        assert_eq!(sw_items[0].ppwr_packaging.dimensions_mm.unwrap().l, 295.0);
+
+        // 2. WooCommerce REST Proxy (cm -> mm Konvertierung)
+        let woo = WooCommerceCatalogProxy::new(proxy, "https://id.cradipa.eu", "CH");
+        let woo_items = woo.fetch_envelopes().unwrap();
+        assert_eq!(woo_items.len(), 1);
+        assert_eq!(woo_items[0].product_identity.gtin, "5099206103726");
+        assert_eq!(woo_items[0].ppwr_packaging.dimensions_mm.unwrap().l, 175.0);
+
+        // 3. Shopify Webhook + HMAC-SHA256 Verifikation
+        let body = r#"{
+            "title": "Shelly Plus Plug S",
+            "vendor": "Allterco Robotics",
+            "variants": [
+                { "barcode": "3800235265628", "sku": "SHPLG-S", "title": "White" }
+            ]
+        }"#;
+        let secret = b"pilot-shopify-webhook-secret";
+        let sig = compute_shopify_hmac_sha256_b64(secret, body.as_bytes());
+        assert!(verify_shopify_hmac_sha256(secret, body.as_bytes(), &sig));
+        assert!(!verify_shopify_hmac_sha256(
+            secret,
+            body.as_bytes(),
+            "forged=="
+        ));
+
+        let shopify_items =
+            parse_shopify_product_webhook(body, "https://id.cradipa.eu", "BG").unwrap();
+        assert_eq!(shopify_items.len(), 1);
+        assert_eq!(shopify_items[0].product_identity.gtin, "3800235265628");
+        assert_eq!(
+            shopify_items[0].product_identity.name,
+            "Shelly Plus Plug S (White)"
+        );
     }
 }

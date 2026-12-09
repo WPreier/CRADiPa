@@ -21,6 +21,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -30,6 +31,9 @@ jobs:
 
       - name: Verify SQLite Adapters (--all-features)
         run: cargo test --workspace --all-features
+
+      - name: Verify WebAssembly (wasm32-unknown-unknown) Browser Verifier
+        run: cargo build -p cradipa-wasm --target wasm32-unknown-unknown
 
       - name: Verify reproducible CycloneDX 1.6 SBOM
         run: cargo xtask sbom

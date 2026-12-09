@@ -1,0 +1,23 @@
+[package]
+name = "cradipa-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "WebAssembly (wasm32-unknown-unknown) Browser-Verifier für echte kryptografische Ed25519/SD-JWT/ZK- & GTIN-Prüfung ohne Backend (WP 3.2)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cradipa-schema = { path = "../cradipa-schema" }
+cradipa-zk = { path = "../cradipa-zk" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+cradipa-crypto = { path = "../cradipa-crypto" }
+cradipa-ports = { path = "../cradipa-ports" }
+
+[lints]
+workspace = true

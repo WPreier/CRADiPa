@@ -9,6 +9,19 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.9.0] - 2026-12-09
+
+### Hinzugefügt
+- **Container- & Single-Binary-Deployment (`Dockerfile`, `compose.yml`, `crates/cradipa-federation/src/main.rs`):**
+  - Eigenständiges Server-Binary `cradipa-federation` (Umgebungsvariablen für `memory` / `json` / `sqlite` WAL).
+  - Multi-Stage-`Dockerfile` (reines Rust Release-Build inkl. `cradipa-edge`, `cradipa-federation` & `cradipa-verify`, Non-Root-User) und `compose.yml` zum Ein-Befehl-Start von Edge + Federation + Storefront-Widget-Demo.
+- **Echtes WebAssembly-Browser-Verifier-Modul (`crates/cradipa-wasm`, WP 3.2 / `#16`):**
+  - Neues `cdylib`+`rlib`-Crate für `wasm32-unknown-unknown` (kompiliert & geprüft in GitHub Actions CI!), exponiert `verify_sd_jwt_for_browser`, `verify_zk_proof_for_browser` und `verify_gtin_for_browser` ohne OS- oder C-Abhängigkeiten.
+- **PHP-freie E-Commerce-Connectors (`crates/cradipa-connectors`, `integrations/shopware6-app/manifest.xml`, WP 2.3 / `#12`):**
+  - **`Shopware6CatalogProxy`** (`/api/product` über `ExternalProxyPort`) + 100 % PHP-freies Shopware-6-App-Manifest (`integrations/shopware6-app/manifest.xml`).
+  - **`WooCommerceCatalogProxy`** (`/wp-json/wc/v3/products` über `ExternalProxyPort` inkl. cm->mm-Konvertierung).
+  - **`parse_shopify_product_webhook`** & zeitkonstante **`verify_shopify_hmac_sha256`**-Signaturprüfung + neuer Edge-Endpunkt **`POST /api/v1/webhooks/shopify`**.
+
 ## [0.8.0] - 2026-12-09
 
 ### Hinzugefügt

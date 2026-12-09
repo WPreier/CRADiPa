@@ -5,15 +5,15 @@ Lizenz: Apache License, Version 2.0 (siehe LICENSE)
 Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 -->
 
-# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.8.0`)
+# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.9.0`)
 
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
-Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (15 Rust-Crates inkl. `cradipa-verify` CLI & `cargo xtask sbom`, eigene BSI-TR-03183-2 CycloneDX-1.6-SBOM, 19 EU-/Länder-Rego-Regeln, JSON-Schema, Test-Fixtures und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
+Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPreier/CRADiPa` (16 Rust-Crates inkl. `cradipa-wasm`, `cradipa-verify` CLI, `cradipa-federation` Server & `cargo xtask sbom`, Docker/Compose-Deployment, Shopware-6-Manifest, eigene BSI-TR-03183-2 CycloneDX-1.6-SBOM, 19 EU-/Länder-Rego-Regeln und Storefront-Web-Component) – inklusive Zweck, Schnittstellen, Austauschbarkeit, konkreten API-Aufrufen und Startanleitung.
 
 ---
 
-## 1. Gesamtüberblick über alle 15 Rust-Crates & Web-Module
+## 1. Gesamtüberblick über alle 16 Rust-Crates & Web-Module
 
 | # | Modul / Pfad | Verantwortung (Single Responsibility) | Implementierter Port / Vertrag | Austauschbar durch |
 | :-: | :--- | :--- | :--- | :--- |
@@ -21,7 +21,7 @@ Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPre
 | **2** | `crates/cradipa-schema/` | Normatives Rust-Datenmodell für `CRADiPa Compliance Envelope (CCE v0.1)`, GS1 GTIN-8/12/13/14 Prüfziffern-Validierung (`gtin::validate_gtin`), GS1 Digital Link URI-Generator (`build_gs1_digital_link`), `DimensionsMm`. | Normatives Schema `schemas/cce-v0.1.schema.json` | Versionierte Schema-Migration (`v0.1` -> `v1.0`) |
 | **3** | `crates/cradipa-ports/` | **Herz der Entkopplung (ADR-0008..0014):** Reine Trait-Verträge & DTOs ohne jede Fremd-Bibliothek (`ComplianceVault`, `PolicyEvaluator`, `SbomParser`, `VexEvaluator`, `DataCarrierEncoder`, `DppRegistryPort`, `PackagingCompliancePort`, `EprExporter`, `CatalogSource`, `AttestationPort`, `AttestationVerifier`, `TrustAnchorResolverPort`, `FederationSyncPort`, `AdvisoryFeedSource`, `IncidentReportExporter`, `ZkProverPort`, `ZkVerifierPort`, `ExternalProxyPort`). | Alle Systemgrenzen | Stabile Vertrags-Schicht |
 | **4** | `crates/cradipa-vault/` | Entkoppelte Datenbank-/Speicher-Adapter hinter `ComplianceVault` (ADR-0009): **`SqliteVault`** (Feature `sqlite`, WAL-Modus, Migration `v1`), **`JsonFileVault`** (pure Rust, atomar), **`InMemoryVault`**. | `ComplianceVault` (Vertrags-Testsuite `run_vault_contract_suite`) | PostgreSQL, SQLCipher, S3, Remote-DB-Proxy |
-| **5** | `crates/cradipa-connectors/` | Datenimport aus Webshops & Warenwirtschaften: **`CsvCatalogAdapter`** (automatische `;`/`,`-Erkennung für Excel / JTL-Ameise) & **`JsonCatalogAdapter`**. | `CatalogSource` | JTL-Wawi REST/SQL, Shopify GraphQL, Shopware 6 App, WooCommerce REST |
+| **5** | `crates/cradipa-connectors/` | Datenimport aus Webshops & Warenwirtschaften (100 % PHP-/Skript-frei): **`CsvCatalogAdapter`** (Excel / JTL-Ameise), **`JsonCatalogAdapter`**, **`Shopware6CatalogProxy`** (+ `integrations/shopware6-app/manifest.xml`), **`WooCommerceCatalogProxy`** & **`parse_shopify_product_webhook`** + HMAC-SHA256. | `CatalogSource`, `ExternalProxyPort` | JTL-Wawi REST/SQL, Magento, PrestaShop, ERP-Proxies |
 | **6** | `crates/cradipa-cra/` | **CRA (EU 2024/2847):** `CycloneDxParser` (CycloneDX ≥ 1.6 & BSI TR-03183-2 Prüfung + lokales deterministisches SHA-256 SBOM-Commitment) & `OpenVexEvaluator` (OpenVEX 0.2). | `SbomParser`, `VexEvaluator` | SPDX-3.0.1-Parser, CSAF-2.0/2.1-Proxy, Trivy/Syft-Wrapper |
 | **7** | `crates/cradipa-dpp/` | **ESPR/DPP & BatterieVO:** `QrDataCarrierAdapter` (EN 18220 QR SVG/UTF-8), `assess_battery_compliance` (Feb 2027), `StaticDppRegistryProxy` & **`En18222RegistryProxy`** (EU DPP Registry API über `ExternalProxyPort`). | `DataCarrierEncoder`, `DppRegistryPort` | ZPL-Etikettendrucker, RFID/NFC, EU DPP Registry Live-Gateway |
 | **8** | `crates/cradipa-ppwr/` | **PPWR (EU 2025/40):** Art.-24-Leervolumen-Rechner (Füllmaterial zählt als Leervolumen; Grenze ≤ 50 %), Karton-/Versandtaschen-Optimierer (`recommend_carton`), `EprLedger` (Zielland × Materialcode). | `PackagingCompliancePort` | Externe 3D-Bin-Packing-Engine oder WMS-Proxy |
@@ -29,9 +29,10 @@ Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPre
 | **10** | `crates/cradipa-crypto/` | **Kryptografie & EUBW-Trust (ADR-0010/0014):** `Ed25519IssuerKey`, `SdJwtAttestationEngine` & `SdJwtVerifier` (RFC 9901), `present_sd_jwt`, SHA-256 Merkle-Proofs sowie **`StaticTrustAnchorRegistry`**, **`DidWebTrustAnchorProxy`** & `verify_sd_jwt_with_trust_anchor` (inkl. Widerrufsprüfung). | `AttestationPort`, `AttestationVerifier`, `TrustAnchorResolverPort` | `BBS+`, produktive EU-LOTL-/EUBW-API, HSM/KMS-Proxy |
 | **11** | `crates/cradipa-federation/` | **Föderiertes GTIN Compliance Commons (ADR-0004/0011):** `InMemoryCommonsNode`, persistenter `JsonFileCommonsNode` & `SqliteCommonsNode` (Feature `sqlite`, WAL) + gemeinsame Vertrags-Testsuite (`run_federation_contract_suite`), Content-Addressing (`card_sha256`), Trust-Tier-Vorrang (`1 > 2 > 3 > 0`), Quorum, Dispute & Axum HTTP-Sync. | `FederationSyncPort` | PostgreSQL-Commons-Node, EDC/Tractus-X-Bridge |
 | **12** | `crates/cradipa-monitor/` | **Aktives CRA & EU Safety Gate Monitoring (ADR-0012 / WP 2.4):** `CsafFeedAdapter` (OASIS CSAF 2.0/2.1), `SafetyGateFeedAdapter`, `StaticFeedAdapter`, `ProxyAdvisoryFeedAdapter` + `HttpJsonGetProxy` (`ExternalProxyPort`), `scan_vault_against_feeds` (OpenVEX Falschalarm-Filter) & `EnisaSrpExporter` (24h/72h/14d UTC). | `AdvisoryFeedSource`, `IncidentReportExporter`, `ExternalProxyPort` | Live-HTTP-CSAF-Aggregator, BSI/CERT.at-Proxy, ENISA-SRP-Live-API |
-| **13** | `crates/cradipa-zk/` | **Phase-3 ZK-Guest-Circuits & Verifier (ADR-0013 / WP 3.1 & 3.2):** Deterministische Guest-Programme (`execute_sbom_vex_guest`, `execute_ppwr_batch_guest`), `CommitAndAttestZkBackend` / `CommitAndAttestZkVerifier` (< 1 ms), WASM-fähige JSON-Verifier (`verify_zk_envelope_json`, `verify_sd_jwt_json`) & CLI **`cradipa-verify`**. | `ZkProverPort`, `ZkVerifierPort` | `SP1` Rust-zkVM (`Groth16`/`PLONK`), `Noir` UltraHonk |
-| **14** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
-| **15** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT, ZK-Prove/-Verify, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Container, Windows-Dienst |
+| **13** | `crates/cradipa-zk/` | **Phase-3 ZK-Guest-Circuits & Verifier (ADR-0013 / WP 3.1 & 3.2):** Deterministische Guest-Programme (`execute_sbom_vex_guest`, `execute_ppwr_batch_guest`), `CommitAndAttestZkBackend` / `CommitAndAttestZkVerifier` (< 1 ms) & CLI **`cradipa-verify`**. | `ZkProverPort`, `ZkVerifierPort` | `SP1` Rust-zkVM (`Groth16`/`PLONK`), `Noir` UltraHonk |
+| **14** | `crates/cradipa-wasm/` | **Echtes WebAssembly-Verifier-Modul (`wasm32-unknown-unknown`, ADR-0015 / WP 3.2):** `cdylib`+`rlib` für Offline-Ed25519/SD-JWT-, ZK- & GTIN-Verifikation direkt im Browser (CI-geprüft!). | JSON-WASM-API (`verify_sd_jwt_for_browser`, `verify_zk_proof_for_browser`, `verify_gtin_for_browser`) | Beliebige Web-/WASM-Runtimes |
+| **15** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
+| **16** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`). Injiziert alle Ports, stellt private API, Zero-Plaintext Public-Passport, SD-JWT, EUBW-Trust, ZK-Prove/-Verify, Shopify-Webhooks, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + Webhooks + HTTP-MCP | Reverse-Proxy (Nginx/Caddy/Traefik), Docker (`compose.yml`), Windows-Dienst |
 | **Web** | `web/passport-widget/` | `<cradipa-passport>` Vanilla-JS ES Module Web Component (Shadow DOM, Zero-Tracking, WCAG 2.1 AA / BFSG, **alle 11 EU-Länder** & **„Krypto & ZK"-Prüf-Tab**) + `demo.html`. | `GET /api/v1/public/passport/{gtin}`, `POST /api/v1/verify/...`, `POST /api/v1/zk/verify` | Beliebiges Shop-Theme (Shopify, Shopware 6, WooCommerce, JTL, HTML) |
 
 ---
@@ -74,6 +75,7 @@ Jedes Produkt wird gegen aktuell **19 deklarative, einzeln getestete EU- & Länd
 | `GET /api/v1/products` | Listet alle lokal im Vault gespeicherten GTINs auf. | Intern (Lokal) |
 | `POST /api/v1/products` | Validiert & speichert ein vollständiges `ComplianceEnvelope` (JSON). | Intern (Lokal) |
 | `POST /api/v1/import/csv` | Importiert eine CSV-Datei (Komma oder Semikolon wie JTL-Ameise/Excel). | Intern (Lokal) |
+| `POST /api/v1/webhooks/shopify` | Empfängt Shopify `products/create`/`update` Webhooks inkl. optionaler HMAC-SHA256-Signaturprüfung (`CRADIPA_SHOPIFY_WEBHOOK_SECRET`) und speichert Produkt-Entwürfe lokal. | Intern / Shop-Webhook |
 | `GET /api/v1/products/{gtin}?country=DE` | Liefert komplettes internes Envelope + Policy-Entscheidung + Registry-Status. | Intern (Lokal) |
 | `GET /api/v1/public/passport/{gtin}?country=DE&lang=de` | Liefert die **Zero-Plaintext-Leakage-Projektion (`PublicPassportDto`)** für `<cradipa-passport>` inkl. QR-SVG. | Öffentlich (Datensparsam) |
 | `GET /api/v1/public/attestation/{gtin}?country=DE&disclose=ce_marked,manufacturer_name` | Erzeugt ein **Ed25519-signiertes SD-JWT (RFC 9901)** mit genau den gewünschten selektiven Offenlegungen. | Öffentlich / B2B (Privacy-Preserving) |
@@ -170,6 +172,7 @@ cargo run --package cradipa-zk --bin cradipa-verify -- sd-jwt attestation.jwt <P
 | `CRADIPA_RESOLVER_BASE_URL` | `http://<CRADIPA_BIND>` | Öffentliche Basis-URL für GS1 Digital Links & QR-Codes |
 | `CRADIPA_ISSUER_DID` | `did:key:ed25519:<pubkey>` | Aussteller-DID für SD-JWT-Attestate (z. B. `did:web:mein-shop.at`) |
 | `CRADIPA_ISSUER_SEED_HEX` | *(Dev-Fallback)* | 64-Zeichen-Hex-Seed für den Ed25519-Aussteller-Schlüssel (in Produktion aus KMS/HSM!) |
+| `CRADIPA_SHOPIFY_WEBHOOK_SECRET` | *(optional)* | Shopify-Webhook-Secret für verpflichtende `X-Shopify-Hmac-Sha256`-Signaturprüfung |
 
 ---
 

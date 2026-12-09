@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-License-Identifier: Apache-2.0
+Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+Lizenz: Apache License, Version 2.0 (siehe LICENSE)
+Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+-->
+<manifest xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+          xsi:noNamespaceSchemaLocation="https://raw.githubusercontent.com/shopware/shopware/trunk/src/Core/Framework/App/Manifest/Schema/manifest-2.0.xsd">
+    <meta>
+        <name>CradipaComplianceConnector</name>
+        <label>CRADiPa EU Compliance (CRA + DPP + PPWR)</label>
+        <label lang="de-DE">CRADiPa EU-Compliance (CRA + DPP + PPWR)</label>
+        <description>100 % PHP-free Shopware 6 App connecting product lifecycle webhooks and &lt;cradipa-passport&gt; storefront widget to a local CRADiPa Edge Agent.</description>
+        <description lang="de-DE">100 % PHP-freie Shopware-6-App zur Anbindung von Produkt-Webhooks und dem &lt;cradipa-passport&gt;-Storefront-Widget an den lokalen CRADiPa Edge-Agent.</description>
+        <author>Wolfgang Preier &amp; Antigravity (AI Co-Author)</author>
+        <copyright>(c) 2026 Wolfgang Preier &amp; Antigravity</copyright>
+        <version>0.9.0</version>
+        <license>Apache-2.0</license>
+    </meta>
+
+    <setup>
+        <registrationUrl>http://127.0.0.1:8787/api/v1/webhooks/shopware6/register</registrationUrl>
+        <secret>replace-with-local-edge-app-secret</secret>
+    </setup>
+
+    <permissions>
+        <read>product</read>
+        <read>product_manufacturer</read>
+    </permissions>
+
+    <webhooks>
+        <webhook name="cradipaProductWritten"
+                 url="http://127.0.0.1:8787/api/v1/webhooks/shopware6/product"
+                 event="product.written"/>
+    </webhooks>
+</manifest>
