@@ -11,10 +11,12 @@
 //! einen abgesetzten DB-Proxy-Service ersetzen, ohne Business-Code anzufassen.
 
 use crate::validate_epr_entry;
-use cradipa_ports::{ComplianceVault, EprShipmentRecord, PortError};
+use cradipa_ports::{
+    ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord, PortError,
+};
 use cradipa_schema::ComplianceEnvelope;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -28,14 +30,23 @@ CREATE TABLE IF NOT EXISTS compliance_envelopes (
 
 CREATE TABLE IF NOT EXISTS epr_ledger_entries (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    shipment_id TEXT,
     booked_date TEXT NOT NULL,
     destination_country_iso2 TEXT NOT NULL,
     material_code TEXT NOT NULL,
-    mass_grams REAL NOT NULL
+    mass_grams REAL NOT NULL,
+    customer_type TEXT NOT NULL DEFAULT 'household',
+    takeback_deduction_grams REAL NOT NULL DEFAULT 0.0
 );
 
 CREATE INDEX IF NOT EXISTS idx_epr_date_country
     ON epr_ledger_entries (booked_date, destination_country_iso2);
+";
+
+const MIGRATION_V2_INDEX_SQL: &str = "
+CREATE UNIQUE INDEX IF NOT EXISTS idx_epr_shipment_material
+    ON epr_ledger_entries (shipment_id, material_code)
+    WHERE shipment_id IS NOT NULL;
 ";
 
 /// SQLite-Speicher-Adapter (implementiert `ComplianceVault`).
@@ -73,9 +84,70 @@ impl SqliteVault {
                 adapter: "sqlite-bundled".to_string(),
                 detail: format!("Schema-Migration v1 fehlgeschlagen: {err}"),
             })?;
+        Self::migrate_epr_v2(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
+    }
+
+    fn migrate_epr_v2(conn: &Connection) -> Result<(), PortError> {
+        let mut cols = BTreeSet::new();
+        {
+            let mut stmt = conn
+                .prepare("PRAGMA table_info(epr_ledger_entries)")
+                .map_err(|err| PortError::AdapterFailure {
+                    adapter: "sqlite-bundled".to_string(),
+                    detail: format!("Schema-Inspektion fehlgeschlagen: {err}"),
+                })?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(1))
+                .map_err(|err| PortError::AdapterFailure {
+                    adapter: "sqlite-bundled".to_string(),
+                    detail: format!("Schema-Inspektion Query fehlgeschlagen: {err}"),
+                })?;
+            for col in rows {
+                cols.insert(col.map_err(|err| PortError::AdapterFailure {
+                    adapter: "sqlite-bundled".to_string(),
+                    detail: format!("Schema-Inspektion Spalte fehlgeschlagen: {err}"),
+                })?);
+            }
+        }
+        if !cols.contains("shipment_id") {
+            conn.execute(
+                "ALTER TABLE epr_ledger_entries ADD COLUMN shipment_id TEXT",
+                [],
+            )
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: "sqlite-bundled".to_string(),
+                detail: format!("Migration shipment_id fehlgeschlagen: {err}"),
+            })?;
+        }
+        if !cols.contains("customer_type") {
+            conn.execute(
+                "ALTER TABLE epr_ledger_entries ADD COLUMN customer_type TEXT NOT NULL DEFAULT 'household'",
+                [],
+            )
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: "sqlite-bundled".to_string(),
+                detail: format!("Migration customer_type fehlgeschlagen: {err}"),
+            })?;
+        }
+        if !cols.contains("takeback_deduction_grams") {
+            conn.execute(
+                "ALTER TABLE epr_ledger_entries ADD COLUMN takeback_deduction_grams REAL NOT NULL DEFAULT 0.0",
+                [],
+            )
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: "sqlite-bundled".to_string(),
+                detail: format!("Migration takeback_deduction_grams fehlgeschlagen: {err}"),
+            })?;
+        }
+        conn.execute_batch(MIGRATION_V2_INDEX_SQL)
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: "sqlite-bundled".to_string(),
+                detail: format!("Schema-Migration v2 Index fehlgeschlagen: {err}"),
+            })?;
+        Ok(())
     }
 }
 
@@ -194,19 +266,31 @@ impl ComplianceVault for SqliteVault {
 
     fn record_epr_entry(&self, entry: EprShipmentRecord) -> Result<(), PortError> {
         validate_epr_entry(&entry)?;
+        let shipment_id = entry
+            .shipment_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let customer_type_str = match entry.customer_type {
+            EprCustomerType::Household => "household",
+            EprCustomerType::Commercial => "commercial",
+        };
         let conn = self.conn.lock().map_err(|_| PortError::AdapterFailure {
             adapter: self.backend_id().to_string(),
             detail: "SQLite Mutex poisoned".to_string(),
         })?;
         conn.execute(
-            "INSERT INTO epr_ledger_entries
-             (booked_date, destination_country_iso2, material_code, mass_grams)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR IGNORE INTO epr_ledger_entries
+             (shipment_id, booked_date, destination_country_iso2, material_code, mass_grams, customer_type, takeback_deduction_grams)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
+                shipment_id,
                 entry.booked_date,
                 entry.destination_country_iso2.to_uppercase(),
                 entry.material_code,
-                entry.mass_grams
+                entry.mass_grams,
+                customer_type_str,
+                entry.takeback_deduction_grams
             ],
         )
         .map_err(|err| PortError::AdapterFailure {
@@ -220,6 +304,23 @@ impl ComplianceVault for SqliteVault {
         &self,
         period_prefix: Option<&str>,
     ) -> Result<BTreeMap<String, BTreeMap<String, f64>>, PortError> {
+        let detailed = self.aggregate_epr_detailed(period_prefix)?;
+        Ok(detailed
+            .into_iter()
+            .map(|(country, mats)| {
+                let net = mats
+                    .into_iter()
+                    .map(|(mat, detail)| (mat, detail.net_grams))
+                    .collect();
+                (country, net)
+            })
+            .collect())
+    }
+
+    fn aggregate_epr_detailed(
+        &self,
+        period_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>>, PortError> {
         let conn = self.conn.lock().map_err(|_| PortError::AdapterFailure {
             adapter: self.backend_id().to_string(),
             detail: "SQLite Mutex poisoned".to_string(),
@@ -227,7 +328,12 @@ impl ComplianceVault for SqliteVault {
         let pattern = format!("{}%", period_prefix.unwrap_or(""));
         let mut stmt = conn
             .prepare(
-                "SELECT destination_country_iso2, material_code, SUM(mass_grams)
+                "SELECT destination_country_iso2,
+                        material_code,
+                        SUM(mass_grams),
+                        SUM(takeback_deduction_grams),
+                        SUM(CASE WHEN customer_type = 'commercial' THEN 0.0 ELSE mass_grams END),
+                        SUM(CASE WHEN customer_type = 'commercial' THEN mass_grams ELSE 0.0 END)
                  FROM epr_ledger_entries
                  WHERE booked_date LIKE ?1
                  GROUP BY destination_country_iso2, material_code
@@ -239,10 +345,20 @@ impl ComplianceVault for SqliteVault {
             })?;
         let rows = stmt
             .query_map(params![pattern], |row| {
+                let gross: f64 = row.get(2)?;
+                let takeback: f64 = row.get(3)?;
+                let household: f64 = row.get(4)?;
+                let commercial: f64 = row.get(5)?;
                 Ok((
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
-                    row.get::<_, f64>(2)?,
+                    EprMaterialBreakdown {
+                        gross_grams: gross,
+                        takeback_deduction_grams: takeback,
+                        net_grams: (gross - takeback).max(0.0),
+                        household_grams: household,
+                        commercial_grams: commercial,
+                    },
                 ))
             })
             .map_err(|err| PortError::AdapterFailure {
@@ -250,13 +366,13 @@ impl ComplianceVault for SqliteVault {
                 detail: format!("SQLite EPR-Query fehlgeschlagen: {err}"),
             })?;
 
-        let mut totals: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+        let mut totals: BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>> = BTreeMap::new();
         for r in rows {
-            let (country, mat, grams) = r.map_err(|err| PortError::AdapterFailure {
+            let (country, mat, breakdown) = r.map_err(|err| PortError::AdapterFailure {
                 adapter: self.backend_id().to_string(),
                 detail: format!("SQLite EPR-Row-Fehler: {err}"),
             })?;
-            totals.entry(country).or_default().insert(mat, grams);
+            totals.entry(country).or_default().insert(mat, breakdown);
         }
         Ok(totals)
     }

@@ -211,6 +211,12 @@ pub trait DppRegistryPort: Send + Sync {
 pub struct PackagingEvaluationDto {
     /// Gewählter Karton.
     pub carton_id: String,
+    /// Karton-Innenvolumen in cm³ (CR-09: Nachweisgröße für Packplatz & Journal).
+    #[serde(default)]
+    pub carton_volume_cm3: f64,
+    /// Summe der Verkaufsverpackungs-Volumina in cm³ (CR-09).
+    #[serde(default)]
+    pub products_volume_cm3: f64,
     /// Berechnetes Leervolumen in Prozent.
     pub empty_space_pct: f64,
     /// Erfüllt PPWR Art. 24 (≤ 50 %)?
@@ -245,17 +251,52 @@ pub trait EprExporter: Send + Sync {
 // 5. Storage / Vault, Shop-Konnektoren, Privacy/ZK & Interne Proxy-Ports
 // ============================================================================
 
-/// Einzelbuchung einer Verpackungs-Materialmasse für nationale EPR-Register.
+/// Kundenart einer Verpackungsbuchung für nationale EPR-Meldungen (SD-05: Haushalt vs. gewerblich).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EprCustomerType {
+    /// Privater Endverbraucher / Haushalt (z. B. LUCID Systembeteiligungspflicht, ARA Haushalt).
+    #[default]
+    Household,
+    /// Gewerblicher Endverbraucher / B2B (z. B. ARA Gewerbe, abweichende Rücknahmepflicht).
+    Commercial,
+}
+
+/// Einzelbuchung einer Verpackungs-Materialmasse für nationale EPR-Register (SD-05).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EprShipmentRecord {
+    /// Optionale Sendungskennung für Idempotenz (`shipment_id` + `material_code` wird nur einmal verbucht).
+    #[serde(default)]
+    pub shipment_id: Option<String>,
     /// Buchungsdatum oder Periode (`YYYY-MM-DD`).
     pub booked_date: String,
     /// ISO-2 Zielland des Pakets (z. B. `DE`, `AT`, `FR`, `IT`).
     pub destination_country_iso2: String,
     /// EU-Materialcode (z. B. `PAP 20`, `PAP 21`, `LDPE 04`).
     pub material_code: String,
-    /// Masse in Gramm.
+    /// Brutto-Masse in Gramm.
     pub mass_grams: f64,
+    /// Kundenart (`household` | `commercial`; Standard: `household`).
+    #[serde(default)]
+    pub customer_type: EprCustomerType,
+    /// Optionaler P-04 Rücknahme-Abzug in Gramm (zurückgenommene Verpackungsmasse).
+    #[serde(default)]
+    pub takeback_deduction_grams: f64,
+}
+
+/// Detaillierte EPR-Mengenauswertung je Land und Materialcode (SD-05 inkl. Haushalt/Gewerbe & P-04 Abzug).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EprMaterialBreakdown {
+    /// Brutto in Verkehr gebrachte Masse in Gramm.
+    pub gross_grams: f64,
+    /// Abgezogene Rücknahmemasse in Gramm (P-04).
+    pub takeback_deduction_grams: f64,
+    /// Meldepflichtige Netto-Masse in Gramm (`max(0, gross - takeback)`).
+    pub net_grams: f64,
+    /// Brutto-Anteil Haushaltskunden in Gramm.
+    pub household_grams: f64,
+    /// Brutto-Anteil Gewerbekunden in Gramm.
+    pub commercial_grams: f64,
 }
 
 /// Öffentliche, datensparsame Projektion für das Storefront-Widget `<cradipa-passport>`.
@@ -382,12 +423,41 @@ pub trait ComplianceVault: Send + Sync {
     /// Verbucht eine Verpackungs-Materialmasse für nationale EPR-Auswertungen.
     fn record_epr_entry(&self, entry: EprShipmentRecord) -> Result<(), PortError>;
 
-    /// Aggregiert alle EPR-Massen in Gramm (`Zielland -> Materialcode -> Gramm`),
+    /// Aggregiert alle meldepflichtigen Netto-EPR-Massen in Gramm (`Zielland -> Materialcode -> Gramm`),
     /// optional gefiltert nach Periodenpräfix (z. B. `"2027"` oder `"2027-02"`).
     fn aggregate_epr_grams(
         &self,
         period_prefix: Option<&str>,
     ) -> Result<BTreeMap<String, BTreeMap<String, f64>>, PortError>;
+
+    /// Detaillierte EPR-Aggregation je Zielland und Materialcode (inkl. Kundenart & P-04 Rücknahme-Abzug).
+    fn aggregate_epr_detailed(
+        &self,
+        period_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>>, PortError> {
+        let simple = self.aggregate_epr_grams(period_prefix)?;
+        Ok(simple
+            .into_iter()
+            .map(|(country, mats)| {
+                let converted = mats
+                    .into_iter()
+                    .map(|(mat, grams)| {
+                        (
+                            mat,
+                            EprMaterialBreakdown {
+                                gross_grams: grams,
+                                takeback_deduction_grams: 0.0,
+                                net_grams: grams,
+                                household_grams: grams,
+                                commercial_grams: 0.0,
+                            },
+                        )
+                    })
+                    .collect();
+                (country, converted)
+            })
+            .collect())
+    }
 }
 
 /// Austauschbarer Eingangs-Port für Webshop-/WaWi-/ERP-Kataloge (CSV, JTL, Shopify, Shopware, Woo).
@@ -875,4 +945,145 @@ pub trait TrustAnchorResolverPort: Send + Sync {
 
     /// Löst einen Trust-Anchor anhand seiner DID auf (`None`, wenn unbekannt).
     fn resolve_anchor(&self, did: &str) -> Result<Option<TrustAnchorRecord>, PortError>;
+}
+
+// ============================================================================
+// 10. Transparenz-Log- & Siegel-Anker-Port (SD-08 / ADR-0016)
+// ============================================================================
+
+/// Mindest-Aufbewahrungsdauer für Compliance-Siegel in Jahren (CRA H-09: 10 Jahre; deckt 7 Jahre BAO/UGB ab).
+pub const DEFAULT_SEAL_MIN_RETENTION_YEARS: u16 = 10;
+
+/// Aufbewahrungs- & Unveränderlichkeits-Vorgabe für einen externen Siegel-Anker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealRetentionPolicy {
+    /// Mindest-Aufbewahrungsdauer in Jahren (Standard: 10 Jahre gemäß CRA H-09).
+    pub min_retention_years: u16,
+    /// Unlöschbare WORM-/Object-Lock-Ablage erforderlich?
+    pub worm_required: bool,
+}
+
+impl Default for SealRetentionPolicy {
+    fn default() -> Self {
+        Self {
+            min_retention_years: DEFAULT_SEAL_MIN_RETENTION_YEARS,
+            worm_required: true,
+        }
+    }
+}
+
+/// Einzelner Nachweis-Hash (SHA-256), der ohne Klartext-Daten im Transparenz-Log verankert wird.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealHashEntry {
+    /// 64-stelliger SHA-256-Hex-Hash (Kleinbuchstaben) des zu siegelnden Artefakts.
+    pub hash_sha256: String,
+    /// Art des Nachweises (z. B. `cce_envelope`, `sbom_commitment`, `sd_jwt`, `zk_proof`, `epr_summary`, `enisa_draft`).
+    pub artifact_kind: String,
+    /// Optionale interne Referenz (z. B. GTIN, Zeitraum oder Vorgangs-ID – niemals personenbezogene Daten).
+    #[serde(default)]
+    pub reference: Option<String>,
+}
+
+/// Bündel-Anfrage zur Einreichung von Hashes bei einem austauschbaren Siegel-/Transparenz-Anker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealSubmitRequest {
+    /// Einzureichende Hashes (bei `ppc-sealservice` API v1 bis zu 1 000 Hashes pro Anfrage).
+    pub entries: Vec<SealHashEntry>,
+    /// Gewünschte Mindest-Aufbewahrungsfrist (Standard: 10 Jahre CRA).
+    #[serde(default)]
+    pub retention: SealRetentionPolicy,
+}
+
+/// Quittung für einen einzelnen im Transparenz-Log angenommenen Hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealReceipt {
+    /// Eingereichter SHA-256-Hash.
+    pub hash_sha256: String,
+    /// Optionale Blatt-Position im Transparenz-Log (C2SP `tlog-tiles`).
+    #[serde(default)]
+    pub log_index: Option<u64>,
+    /// Optionaler signierter Log-Checkpoint (`signed-note`).
+    #[serde(default)]
+    pub checkpoint: Option<String>,
+    /// Zeitpunkt der Annahme (RFC 3339 / UTC).
+    pub accepted_at_utc: String,
+}
+
+/// Antwort eines austauschbaren Siegel-/Transparenz-Ankers auf [`TransparencySealPort::submit_hashes`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealSubmitResponse {
+    /// Kennung des verwendeten Adapters (z. B. `ppc-sealservice-v1`, `noop-local`).
+    pub anchor_id: String,
+    /// Anzahl angenommener Hashes.
+    pub accepted_count: usize,
+    /// Einzelquittungen.
+    pub receipts: Vec<SealReceipt>,
+}
+
+/// Unabhängig prüfbarer Einschluss- und Zeitnachweis (kompatibel zu `ppc-nachweis/1` & C2SP `tlog-tiles`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealProofRecord {
+    /// Formatkennung (z. B. `ppc-nachweis/1` oder `c2sp-tlog-tiles/1`).
+    pub format: String,
+    /// Verankerter SHA-256-Hash (64 Zeichen hex).
+    pub hash_sha256: String,
+    /// Log-Ursprung (z. B. `seals.ppc.at/log/v1`).
+    pub log_origin: String,
+    /// Größe des Merkle-Baums zum Checkpoint-Zeitpunkt.
+    pub tree_size: u64,
+    /// Position dieses Eintrags im Baum (`0 <= leaf_index < tree_size`).
+    pub leaf_index: u64,
+    /// Merkle-Einschlusspfad (SHA-256-Hashes in Hex).
+    #[serde(default)]
+    pub inclusion_proof_hashes: Vec<String>,
+    /// Signierter Checkpoint im C2SP-`signed-note`-Format.
+    pub checkpoint_signed_note: String,
+    /// Optionale klassische Ed25519-Signatur (Hex).
+    #[serde(default)]
+    pub ed25519_sig_hex: Option<String>,
+    /// Optionale Post-Quanten-Signatur ML-DSA-65 (Hex, hybrides PQC-Siegel gemäß CR-03).
+    #[serde(default)]
+    pub ml_dsa_65_sig_hex: Option<String>,
+    /// Optionales qualifiziertes RFC-3161-Zeitstempel-Token (Base64).
+    #[serde(default)]
+    pub rfc3161_timestamp_b64: Option<String>,
+    /// Garantierte WORM-Aufbewahrungsfrist (RFC 3339 / UTC, mindestens +10 Jahre bei CRA).
+    #[serde(default)]
+    pub retention_until_utc: Option<String>,
+}
+
+/// Ergebnis der unabhängigen Prüfung eines [`SealProofRecord`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealVerificationOutcome {
+    /// Ist der Nachweis strukturell und kryptografisch gültig?
+    pub valid: bool,
+    /// Kennung des prüfenden Adapters.
+    pub anchor_id: String,
+    /// Geprüfter SHA-256-Hash.
+    pub hash_sha256: String,
+    /// Log-Ursprung.
+    pub log_origin: String,
+    /// Enthält der Nachweis eine hybride Post-Quanten-Signatur (Ed25519 + ML-DSA-65)?
+    pub pqc_hybrid_present: bool,
+    /// Kurzbeschreibung des Prüfergebnisses.
+    pub detail: String,
+}
+
+/// Austauschbarer, anbieterneutraler Port für externe Transparenz-Logs & Zeitstempel-Siegel (SD-08).
+///
+/// Ermöglicht die herstellerunabhängige Anbindung von `ppc-sealservice` (`seals.ppc.at`, API v1),
+/// Sigstore Rekor, OpenTimestamps, lokalen WORM-Ankern oder `NoOpSealAnchor` – ohne Klartext-Daten
+/// aus CRADiPa herauszugeben (ausschließlich SHA-256-Hashes).
+pub trait TransparencySealPort: Send + Sync {
+    /// Eindeutige Kennung des konkreten Siegel-Adapters (z. B. `ppc-sealservice-v1`, `noop-seal-anchor`).
+    fn anchor_id(&self) -> &'static str;
+
+    /// Reicht einen oder mehrere SHA-256-Hashes zur unveränderlichen Verankerung ein.
+    fn submit_hashes(&self, request: &SealSubmitRequest) -> Result<SealSubmitResponse, PortError>;
+
+    /// Ruft den Einschluss- und Zeitnachweis zu einem eingereichten SHA-256-Hash ab.
+    fn fetch_proof(&self, hash_sha256: &str) -> Result<Option<SealProofRecord>, PortError>;
+
+    /// Prüft einen abgerufenen Nachweis unabhängig auf Gültigkeit und Integrität.
+    fn verify_proof(&self, proof: &SealProofRecord) -> Result<SealVerificationOutcome, PortError>;
 }

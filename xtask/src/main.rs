@@ -50,7 +50,7 @@ fn check_headers_in_dir(dir: &Path, failures: &mut Vec<String>) -> Result<(), St
         }
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if matches!(ext, "rs" | "md" | "rego" | "js" | "html") {
+        if matches!(ext, "rs" | "md" | "rego" | "js" | "css" | "html") {
             let content = fs::read_to_string(&path)
                 .map_err(|err| format!("Datei '{}' nicht lesbar: {err}", path.display()))?;
             let header_window: String = content.lines().take(12).collect::<Vec<_>>().join("\n");
@@ -76,7 +76,7 @@ fn run_license_check() -> Result<(), String> {
     check_headers_in_dir(Path::new("."), &mut failures)?;
     if failures.is_empty() {
         println!(
-            "Lizenz- & Co-Autoren-Prüfung bestanden (Apache-2.0 in allen .rs/.md/.rego Dateien)."
+            "Lizenz- & Co-Autoren-Prüfung bestanden (Apache-2.0 in allen .rs/.md/.rego/.js/.css/.html Dateien)."
         );
         Ok(())
     } else {
@@ -85,6 +85,47 @@ fn run_license_check() -> Result<(), String> {
             failures.join("\n  - ")
         ))
     }
+}
+
+/// Prüft einheitliche Versionspflege über Cargo.toml, README.md und CHANGELOG.md (CR-04).
+fn run_version_check() -> Result<(), String> {
+    let cargo_toml = fs::read_to_string("Cargo.toml")
+        .map_err(|err| format!("Cargo.toml nicht lesbar: {err}"))?;
+    let mut in_workspace_pkg = false;
+    let mut workspace_version: Option<String> = None;
+    for raw in cargo_toml.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            in_workspace_pkg = line == "[workspace.package]";
+        } else if in_workspace_pkg && line.starts_with("version = ") {
+            workspace_version = parse_quoted_value(line);
+            break;
+        }
+    }
+    let version = workspace_version.ok_or_else(|| {
+        "Konnte [workspace.package].version in Cargo.toml nicht finden".to_string()
+    })?;
+
+    let readme =
+        fs::read_to_string("README.md").map_err(|err| format!("README.md nicht lesbar: {err}"))?;
+    let expected_readme_tag = format!("v{version}");
+    if !readme.contains(&expected_readme_tag) {
+        return Err(format!(
+            "CR-04 Versions-Abweichung: README.md enthält nicht '{expected_readme_tag}' (Cargo.toml: {version})"
+        ));
+    }
+
+    let changelog = fs::read_to_string("CHANGELOG.md")
+        .map_err(|err| format!("CHANGELOG.md nicht lesbar: {err}"))?;
+    let expected_changelog_hdr = format!("## [{version}]");
+    if !changelog.contains(&expected_changelog_hdr) {
+        return Err(format!(
+            "CR-04 Versions-Abweichung: CHANGELOG.md enthält keinen Abschnitt '{expected_changelog_hdr}'"
+        ));
+    }
+
+    println!("CR-04 Versions-Konsistenzprüfung bestanden (einheitlich v{version}).");
+    Ok(())
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -214,6 +255,7 @@ fn main() -> ExitCode {
 
     let result = match task.as_str() {
         "check" => run_license_check()
+            .and_then(|()| run_version_check())
             .and_then(|()| run_cargo(&["fmt", "--all", "--", "--check"]))
             .and_then(|()| {
                 run_cargo(&[
@@ -227,11 +269,12 @@ fn main() -> ExitCode {
             })
             .and_then(|()| run_cargo(&["test", "--workspace"])),
         "license-check" => run_license_check(),
+        "version-check" => run_version_check(),
         "sbom" => run_generate_sbom(),
         "fmt" => run_cargo(&["fmt", "--all"]),
         "test" => run_cargo(&["test", "--workspace"]),
         other => Err(format!(
-            "Unbekannter Task '{other}'. Verfügbar: check, license-check, sbom, fmt, test"
+            "Unbekannter Task '{other}'. Verfügbar: check, license-check, version-check, sbom, fmt, test"
         )),
     };
 

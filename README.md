@@ -29,25 +29,25 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.9.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.10.0)
 ├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
 │   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0015)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
-│   ├── cradipa-connectors/           # Katalog-Adapter (CSV/JTL-Ameise, JSON, Shopware 6, WooCommerce, Shopify Webhooks + HMAC)
-│   ├── cradipa-crypto/               # Ed25519, SD-JWT (RFC 9901), Merkle-Proofs & EUBW/eIDAS-2.0/did:web Trust-Anchor-Resolver
+│   ├── cradipa-connectors/           # Katalog-Adapter (CSV/JTL-Ameise, JSON, PPCShop SD-04, Shopware 6, WooCommerce, Shopify Webhooks)
+│   ├── cradipa-crypto/               # Ed25519, SD-JWT (RFC 9901), SD-01 HMAC-v1, TransparencySealPort/PPC-Seals Proxy & EUBW/did:web
 │   ├── cradipa-federation/           # Föderiertes GTIN Commons (Server-Binary + Library: In-Memory, JSON-File & SQLite WAL + HTTP-Sync)
 │   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate + HTTP-Proxy + ENISA-SRP (24h/72h/14d)
 │   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24) & CLI cradipa-verify
 │   ├── cradipa-wasm/                 # Echtes WebAssembly (wasm32-unknown-unknown) Browser-Verifier-Modul (Ed25519/SD-JWT/ZK/GTIN)
-│   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen
+│   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen (SD-05 Haushalt/Gewerbe/P-04)
 │   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2 + Dogfooding eigener SBOM), OpenVEX 0.2 & SHA-256 Commitments
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & EN 18222 EU-DPP-Registry-Proxy
-│   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (19 EU-/Länder-Rego-Regeln)
+│   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (eu-core + CRADIPA_EXTRA_POLICY_DIR)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon, Public-Passport, SD-JWT, EUBW, ZK, Webhooks, GS1 & MCP
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon (SD-01 HMAC, Fail-Closed Guards, Seals, EPR, GS1 & MCP)
 ├── integrations/
 │   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
 ├── sbom/
@@ -55,7 +55,7 @@ CRADiPa/
 ├── docs/
 │   └── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
 ├── web/
-│   └── passport-widget/              # <cradipa-passport> Web Component (WCAG 2.1 AA, 11 EU-Länder, Krypto/ZK-Tab, Zero-Tracking) + demo.html
+│   └── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', Same-Origin JSON, Offline-WASM, WCAG 2.1 AA)
 ├── policies/
 │   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket (CRA, BatterieVO, PPWR, GPSR, DE/AT/FR/IT)
 ├── schemas/

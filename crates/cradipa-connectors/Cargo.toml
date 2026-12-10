@@ -9,6 +9,7 @@ description = "Austauschbare Webshop- & WaWi-Konnektoren (CSV/JTL-Ameise, JSON, 
 
 [dependencies]
 base64 = { workspace = true }
+cradipa-crypto = { path = "../cradipa-crypto" }
 cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
 csv = { workspace = true }

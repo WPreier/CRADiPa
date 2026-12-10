@@ -20,15 +20,20 @@
 //! - `GET  /01/{gtin14}` – GS1 Digital Link Resolver mit Content-Negotiation (JSON vs. HTML)
 //! - `POST /mcp` – Interner HTTP JSON-RPC 2.0 Proxy zum `cradipa-mcp` Router
 
-use axum::extract::{Path, Query, State};
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cradipa_connectors::{
     CsvCatalogAdapter, parse_shopify_product_webhook, verify_shopify_hmac_sha256,
 };
-use cradipa_crypto::verify_sd_jwt_with_trust_anchor;
+use cradipa_crypto::{
+    HEADER_CLIENT, HEADER_IDEMPOTENCY_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME,
+    Sd01HmacVerifier, current_unix_secs, verify_sd_jwt_with_trust_anchor,
+};
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_monitor::scan_vault_against_feeds;
 use cradipa_ports::{
@@ -36,14 +41,74 @@ use cradipa_ports::{
     CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort, EnisaReportStage,
     EprShipmentRecord, EvaluationContext, IncidentReportExporter, PackagingCompliancePort,
     PolicyEvaluator, PpwrBatchProofWitness, PublicCraSummary, PublicDppSummary, PublicGpsrSummary,
-    PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness, SecurityOrSafetyAlert,
-    TrustAnchorResolverPort, ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
+    PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness, SealSubmitRequest,
+    SecurityOrSafetyAlert, TransparencySealPort, TrustAnchorResolverPort, ZkProofEnvelope,
+    ZkProverPort, ZkVerifierPort,
 };
-use cradipa_schema::{ComplianceEnvelope, DimensionsMm, gtin};
+use cradipa_schema::{CCE_VERSION, ComplianceEnvelope, DimensionsMm, gtin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
+
+/// Maximale Anfragegröße für SD-01 HMAC-signierte private Endpunkte (2 MiB).
+const MAX_SIGNED_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Laufzeit-Sicherheitskonfiguration für `cradipa-edge` (CR-01 & CR-02).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdgeSecurityConfig {
+    /// Konfigurierte Bind-Adresse (`CRADIPA_BIND`, z. B. `127.0.0.1:8787`).
+    pub bind_addr: String,
+    /// Laufzeitumgebung (`CRADIPA_ENV`: `development` | `production`).
+    pub environment: String,
+    /// Wurde ein gültiger 32-Byte-Seed über `CRADIPA_ISSUER_SEED_HEX` gesetzt?
+    pub has_issuer_seed: bool,
+    /// Anzahl konfigurierter SD-01 HMAC-Clients (`CRADIPA_HMAC_CLIENTS`).
+    pub hmac_client_count: usize,
+}
+
+/// Prüft, ob eine Bind-Adresse ausschließlich auf Loopback (`127.x.x.x`, `localhost`, `[::1]`) zeigt.
+#[must_use]
+pub fn is_loopback_bind(bind_addr: &str) -> bool {
+    let trimmed = bind_addr.trim();
+    if trimmed.starts_with("[::1]") {
+        return true;
+    }
+    let host = trimmed
+        .rsplit_once(':')
+        .map_or(trimmed, |(h, _)| h)
+        .trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost") || host == "::1" || host.starts_with("127.")
+}
+
+/// Fail-Closed-Startprüfung für `cradipa-edge` (CR-01 & CR-02).
+///
+/// - **CR-01:** Wenn `CRADIPA_BIND` nicht lokal (Loopback) ist **oder** `CRADIPA_ENV=production`
+///   aktiv ist, wird der Start ohne mindestens einen SD-01 HMAC-Client verweigert.
+/// - **CR-02:** In `CRADIPA_ENV=production` wird der Start ohne expliziten `CRADIPA_ISSUER_SEED_HEX`
+///   (kein Entwicklungs-Fallback!) verweigert.
+pub fn validate_startup_security(cfg: &EdgeSecurityConfig) -> Result<(), String> {
+    let is_prod = cfg.environment.eq_ignore_ascii_case("production")
+        || cfg.environment.eq_ignore_ascii_case("prod");
+
+    if is_prod && !cfg.has_issuer_seed {
+        return Err(
+            "CR-02 Sicherheitsstopp: CRADIPA_ENV=production erfordert einen expliziten \
+             CRADIPA_ISSUER_SEED_HEX (64 Hex-Zeichen) – der Entwicklungs-Schlüssel ist in Produktion gesperrt."
+                .to_string(),
+        );
+    }
+
+    if (is_prod || !is_loopback_bind(&cfg.bind_addr)) && cfg.hmac_client_count == 0 {
+        return Err(format!(
+            "CR-01 Sicherheitsstopp: Für CRADIPA_BIND='{}' (Umgebung '{}') müssen SD-01 HMAC-Clients \
+             über CRADIPA_HMAC_CLIENTS konfiguriert sein (Format: client_id=<64+hex>).",
+            cfg.bind_addr, cfg.environment
+        ));
+    }
+
+    Ok(())
+}
 
 /// Abhängigkeits-Container für alle strikt austauschbaren Port-Adapter (ADR-0008).
 #[derive(Clone)]
@@ -72,6 +137,10 @@ pub struct EdgeServices {
     pub advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>>,
     /// Austauschbarer Behörden-Melde-Exporter (ENISA SRP 24h/72h/14d).
     pub incident_exporter: Arc<dyn IncidentReportExporter>,
+    /// Austauschbarer Transparenz-Log- & Siegel-Anker (SD-08: `PpcSealServiceProxy` oder `NoOpSealAnchor`).
+    pub seal_anchor: Arc<dyn TransparencySealPort>,
+    /// Optionale SD-01 HMAC-v1-Authentisierung für alle nicht öffentlichen Pfade (CR-01).
+    pub sd01_auth: Option<Arc<Sd01HmacVerifier>>,
     /// Interner MCP-Router über dieselben Ports.
     pub mcp: Arc<McpRouter>,
     /// Basis-URL für GS1 Digital Links (z. B. `https://id.cradipa.eu` oder `http://localhost:8787`).
@@ -79,16 +148,16 @@ pub struct EdgeServices {
 }
 
 /// Erstellt den vollständig entkoppelten Axum-HTTP-Router für `cradipa-edge`.
+///
+/// Wenn `services.sd01_auth` gesetzt ist (Vertrag `PPCShop ↔ CRADiPa` §2), bleibt nur
+/// `GET /health` (sowie der eigenständig per Shopify-HMAC geschützte Webhook) ohne
+/// `PPC-CRADIPA-v1`-Anmeldung offen; alle übrigen Pfade erfordern gültige `PPC-*`-Köpfe.
 pub fn build_router(services: EdgeServices) -> Router {
-    Router::new()
+    let open_routes = Router::new()
         .route("/health", get(handle_health))
-        .route(
-            "/api/v1/products",
-            get(handle_list_products).post(handle_upsert_product),
-        )
-        .route("/api/v1/import/csv", post(handle_import_csv))
-        .route("/api/v1/webhooks/shopify", post(handle_shopify_webhook))
-        .route("/api/v1/products/{gtin}", get(handle_get_private_product))
+        .route("/api/v1/webhooks/shopify", post(handle_shopify_webhook));
+
+    let protected_routes = Router::new()
         .route(
             "/api/v1/public/passport/{gtin}",
             get(handle_get_public_passport),
@@ -109,12 +178,19 @@ pub fn build_router(services: EdgeServices) -> Router {
             "/api/v1/trust/resolve/{did}",
             get(handle_resolve_trust_anchor),
         )
+        .route("/api/v1/zk/verify", post(handle_zk_verify))
+        .route("/01/{gtin14}", get(handle_gs1_digital_link))
+        .route(
+            "/api/v1/products",
+            get(handle_list_products).post(handle_upsert_product),
+        )
+        .route("/api/v1/import/csv", post(handle_import_csv))
+        .route("/api/v1/products/{gtin}", get(handle_get_private_product))
         .route("/api/v1/zk/prove/sbom-vex", post(handle_zk_prove_sbom_vex))
         .route(
             "/api/v1/zk/prove/ppwr-batch",
             post(handle_zk_prove_ppwr_batch),
         )
-        .route("/api/v1/zk/verify", post(handle_zk_verify))
         .route("/api/v1/monitoring/scan", get(handle_monitoring_scan))
         .route(
             "/api/v1/monitoring/enisa-draft",
@@ -123,10 +199,83 @@ pub fn build_router(services: EdgeServices) -> Router {
         .route("/api/v1/ppwr/assess", post(handle_assess_ppwr))
         .route("/api/v1/epr/record", post(handle_record_epr))
         .route("/api/v1/epr/summary", get(handle_epr_summary))
-        .route("/01/{gtin14}", get(handle_gs1_digital_link))
+        .route("/api/v1/seals/anchor", post(handle_seal_anchor))
+        .route("/api/v1/seals/proof/{hash}", get(handle_seal_proof))
         .route("/mcp", post(handle_http_mcp_proxy))
+        .route_layer(middleware::from_fn_with_state(
+            services.clone(),
+            sd01_auth_middleware,
+        ));
+
+    open_routes
+        .merge(protected_routes)
         .layer(CorsLayer::permissive())
         .with_state(services)
+}
+
+async fn sd01_auth_middleware(
+    State(svc): State<EdgeServices>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let Some(ref verifier) = svc.sd01_auth else {
+        return next.run(req).await;
+    };
+
+    let (parts, body) = req.into_parts();
+    let header_str = |name: &str| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+
+    let (Some(client), Some(time_hdr), Some(nonce), Some(signature)) = (
+        header_str(HEADER_CLIENT),
+        header_str(HEADER_TIME),
+        header_str(HEADER_NONCE),
+        header_str(HEADER_SIGNATURE),
+    ) else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "Anmeldung fehlt" })),
+        )
+            .into_response();
+    };
+
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_BODY_BYTES).await else {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(json!({ "error": "Anfragekörper überschreitet zulässige Maximalgröße" })),
+        )
+            .into_response();
+    };
+
+    let path = parts
+        .uri
+        .path_and_query()
+        .map_or_else(|| parts.uri.path(), axum::http::uri::PathAndQuery::as_str);
+
+    if let Err(err) = verifier.verify_request(
+        parts.method.as_str(),
+        path,
+        &client,
+        &time_hdr,
+        &nonce,
+        &signature,
+        &bytes,
+        current_unix_secs(),
+    ) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response();
+    }
+
+    let rebuilt = Request::from_parts(parts, Body::from(bytes));
+    next.run(rebuilt).await
 }
 
 async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
@@ -134,6 +283,9 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
         "status": "ok",
         "service": "cradipa-edge",
         "version": env!("CARGO_PKG_VERSION"),
+        "envelope_version": CCE_VERSION,
+        "auth_mode": if svc.sd01_auth.is_some() { "ppc-cradipa-hmac-v1" } else { "open-loopback-dev" },
+        "hmac_domain": svc.sd01_auth.as_ref().map(|v| v.domain()),
         "adapters": {
             "vault": svc.vault.backend_id(),
             "policy": svc.policy.engine_id(),
@@ -142,6 +294,7 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
             "zk_prover": svc.zk_prover.backend_id(),
             "zk_verifier": svc.zk_verifier.backend_id(),
             "incident_exporter": svc.incident_exporter.exporter_id(),
+            "seal_anchor": svc.seal_anchor.anchor_id(),
             "monitoring_feeds_count": svc.advisory_feeds.len()
         }
     }))
@@ -156,15 +309,31 @@ async fn handle_list_products(
 
 async fn handle_upsert_product(
     State(svc): State<EdgeServices>,
+    headers: HeaderMap,
+    Query(query): Query<PassportQuery>,
     Json(envelope): Json<ComplianceEnvelope>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
     let gtin_val = envelope.product_identity.gtin.clone();
+    let idempotency_key = headers
+        .get(HEADER_IDEMPOTENCY_KEY)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let ctx = EvaluationContext {
+        target_countries: vec![query.country.to_uppercase()],
+        evaluation_date: query.date,
+    };
+    let decision = svc.policy.evaluate(&envelope, &ctx).map_err(internal_err)?;
     svc.vault
         .upsert_envelope(envelope)
         .map_err(bad_request_err)?;
     Ok((
         StatusCode::CREATED,
-        Json(json!({ "status": "stored", "gtin": gtin_val })),
+        Json(json!({
+            "status": "stored",
+            "gtin": gtin_val,
+            "idempotency_key": idempotency_key,
+            "policy_decision": decision
+        })),
     ))
 }
 
@@ -677,10 +846,23 @@ async fn handle_assess_ppwr(
 
 async fn handle_record_epr(
     State(svc): State<EdgeServices>,
-    Json(entry): Json<EprShipmentRecord>,
+    headers: HeaderMap,
+    Json(mut entry): Json<EprShipmentRecord>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    if entry.shipment_id.is_none() {
+        entry.shipment_id = headers
+            .get(HEADER_IDEMPOTENCY_KEY)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+    }
+    let shipment_id = entry.shipment_id.clone();
     svc.vault.record_epr_entry(entry).map_err(bad_request_err)?;
-    Ok((StatusCode::CREATED, Json(json!({ "status": "recorded" }))))
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "status": "recorded", "shipment_id": shipment_id })),
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -696,9 +878,51 @@ async fn handle_epr_summary(
         .vault
         .aggregate_epr_grams(query.period.as_deref())
         .map_err(internal_err)?;
+    let breakdown = svc
+        .vault
+        .aggregate_epr_detailed(query.period.as_deref())
+        .map_err(internal_err)?;
     Ok(Json(json!({
         "period_filter": query.period,
-        "totals_grams": totals
+        "totals_grams": totals,
+        "breakdown": breakdown
+    })))
+}
+
+async fn handle_seal_anchor(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<SealSubmitRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let response = svc
+        .seal_anchor
+        .submit_hashes(&req)
+        .map_err(bad_request_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(response).map_err(internal_err)?),
+    ))
+}
+
+async fn handle_seal_proof(
+    State(svc): State<EdgeServices>,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let proof = svc
+        .seal_anchor
+        .fetch_proof(&hash)
+        .map_err(bad_request_err)?
+        .ok_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(
+                    json!({ "error": format!("Kein Siegel-Nachweis für Hash '{hash}' gefunden") }),
+                ),
+            )
+        })?;
+    let verification = svc.seal_anchor.verify_proof(&proof).map_err(internal_err)?;
+    Ok(Json(json!({
+        "proof": proof,
+        "verification": verification
     })))
 }
 
@@ -725,7 +949,7 @@ async fn handle_gs1_digital_link(
             "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
              <title>CRADiPa DPP – {name}</title>\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\
-             <body style=\"font-family:system-ui,sans-serif;max-width:720px;margin:2rem auto;padding:0 1rem\">\
+             <body class=\"cradipa-dpp-page\">\
              <h1>Digitaler Produktpass: {name}</h1>\
              <p><strong>GTIN:</strong> {gtin} · <strong>Hersteller:</strong> {mfr} ({mfr_c})</p>\
              <p><strong>Compliance-Status:</strong> {overall:?}</p>\
@@ -808,7 +1032,10 @@ mod tests {
     use super::*;
     use axum::body::Body;
     use axum::http::Request;
-    use cradipa_crypto::{Ed25519IssuerKey, SdJwtAttestationEngine, StaticTrustAnchorRegistry};
+    use cradipa_crypto::{
+        DOMAIN_PPC_CRADIPA_V1, Ed25519IssuerKey, NoOpSealAnchor, Sd01ClientCredentials,
+        SdJwtAttestationEngine, StaticTrustAnchorRegistry, sign_cradipa_request,
+    };
     use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
     use cradipa_monitor::{EnisaSrpExporter, StaticFeedAdapter};
     use cradipa_policy::RegorusPolicyEngine;
@@ -818,7 +1045,7 @@ mod tests {
     use cradipa_zk::CommitAndAttestZkBackend;
     use tower::ServiceExt;
 
-    fn test_app() -> Router {
+    fn test_app_with_auth(sd01_auth: Option<Arc<Sd01HmacVerifier>>) -> Router {
         let vault: Arc<dyn ComplianceVault> = Arc::new(InMemoryVault::new());
         let policy: Arc<dyn PolicyEvaluator> =
             Arc::new(RegorusPolicyEngine::with_default_eu_pack());
@@ -860,6 +1087,7 @@ mod tests {
                 }],
             ))];
         let incident_exporter: Arc<dyn IncidentReportExporter> = Arc::new(EnisaSrpExporter);
+        let seal_anchor: Arc<dyn TransparencySealPort> = Arc::new(NoOpSealAnchor::new());
         let mcp = Arc::new(McpRouter::new(
             Arc::clone(&policy),
             Arc::clone(&packaging),
@@ -879,9 +1107,15 @@ mod tests {
             zk_verifier,
             advisory_feeds,
             incident_exporter,
+            seal_anchor,
+            sd01_auth,
             mcp,
             resolver_base_url: "https://id.cradipa.eu".to_string(),
         })
+    }
+
+    fn test_app() -> Router {
+        test_app_with_auth(None)
     }
 
     #[tokio::test]
@@ -1188,5 +1422,328 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["imported_count"], json!(1));
         assert_eq!(body["gtins"][0], json!("4023125030574"));
+    }
+
+    #[test]
+    fn enforces_cr01_and_cr02_fail_closed_startup_guards() {
+        // Lokal in Entwicklung: erlaubt
+        assert!(
+            validate_startup_security(&EdgeSecurityConfig {
+                bind_addr: "127.0.0.1:8787".to_string(),
+                environment: "development".to_string(),
+                has_issuer_seed: false,
+                hmac_client_count: 0,
+            })
+            .is_ok()
+        );
+
+        // CR-01: Nicht-Loopback ohne HMAC-Clients -> abgelehnt
+        assert!(
+            validate_startup_security(&EdgeSecurityConfig {
+                bind_addr: "0.0.0.0:8787".to_string(),
+                environment: "development".to_string(),
+                has_issuer_seed: true,
+                hmac_client_count: 0,
+            })
+            .is_err()
+        );
+
+        // CR-02: Produktion ohne CRADIPA_ISSUER_SEED_HEX -> abgelehnt
+        assert!(
+            validate_startup_security(&EdgeSecurityConfig {
+                bind_addr: "127.0.0.1:8787".to_string(),
+                environment: "production".to_string(),
+                has_issuer_seed: false,
+                hmac_client_count: 1,
+            })
+            .is_err()
+        );
+
+        // CR-01: Produktion ohne HMAC-Clients -> abgelehnt
+        assert!(
+            validate_startup_security(&EdgeSecurityConfig {
+                bind_addr: "127.0.0.1:8787".to_string(),
+                environment: "production".to_string(),
+                has_issuer_seed: true,
+                hmac_client_count: 0,
+            })
+            .is_err()
+        );
+
+        // Produktion mit Seed + HMAC-Clients -> erlaubt
+        assert!(
+            validate_startup_security(&EdgeSecurityConfig {
+                bind_addr: "10.0.5.20:8787".to_string(),
+                environment: "production".to_string(),
+                has_issuer_seed: true,
+                hmac_client_count: 2,
+            })
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)]
+    async fn enforces_sd01_hmac_on_private_routes_and_supports_seals_and_epr_idempotency() {
+        let creds = Sd01ClientCredentials::from_hex("ppcshop", &"ab".repeat(32)).unwrap();
+        let verifier = Arc::new(Sd01HmacVerifier::new(vec![creds.clone()]).unwrap());
+        let app = test_app_with_auth(Some(verifier));
+
+        // 1. /health bleibt ohne Anmeldung erreichbar und meldet ppc-cradipa-hmac-v1
+        let health = app
+            .clone()
+            .oneshot(Request::get("/health").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        let h_bytes = axum::body::to_bytes(health.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let h_json: Value = serde_json::from_slice(&h_bytes).unwrap();
+        assert_eq!(h_json["auth_mode"], json!("ppc-cradipa-hmac-v1"));
+        assert_eq!(h_json["hmac_domain"], json!(DOMAIN_PPC_CRADIPA_V1));
+        assert_eq!(h_json["envelope_version"], json!(CCE_VERSION));
+
+        // 2. Alle übrigen Pfade (inkl. /api/v1/products & /api/v1/public/passport) verlangen Anmeldung (CR-01)
+        let unauth = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/products")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+        let unauth_pass = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/public/passport/4023125020506")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth_pass.status(), StatusCode::UNAUTHORIZED);
+
+        // 3. Signierte EPR-Buchung mit Idempotency-Key & P-04 Rücknahme-Abzug
+        let epr_body = json!({
+            "booked_date": "2027-02-20",
+            "destination_country_iso2": "AT",
+            "material_code": "PAP 20",
+            "mass_grams": 120.0,
+            "customer_type": "commercial",
+            "takeback_deduction_grams": 20.0
+        })
+        .to_string();
+        let now = current_unix_secs();
+        let sig1 = sign_cradipa_request(
+            &creds,
+            "POST",
+            "/api/v1/epr/record",
+            now,
+            "00000000000000000000000000000001",
+            epr_body.as_bytes(),
+        )
+        .unwrap();
+        let epr_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/epr/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_CLIENT, &sig1.client)
+                    .header(HEADER_TIME, &sig1.time)
+                    .header(HEADER_NONCE, &sig1.nonce)
+                    .header(HEADER_SIGNATURE, &sig1.signature)
+                    .header(HEADER_IDEMPOTENCY_KEY, "SHP-AT-999")
+                    .body(Body::from(epr_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(epr_resp.status(), StatusCode::CREATED);
+
+        // Replay derselben Nonce muss 401 ergeben
+        let replay_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/epr/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_CLIENT, &sig1.client)
+                    .header(HEADER_TIME, &sig1.time)
+                    .header(HEADER_NONCE, &sig1.nonce)
+                    .header(HEADER_SIGNATURE, &sig1.signature)
+                    .header(HEADER_IDEMPOTENCY_KEY, "SHP-AT-999")
+                    .body(Body::from(epr_body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(replay_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Neue Nonce + gleicher Idempotency-Key -> akzeptiert, aber idempotent nicht doppelt gezählt!
+        let sig2 = sign_cradipa_request(
+            &creds,
+            "POST",
+            "/api/v1/epr/record",
+            now,
+            "00000000000000000000000000000002",
+            epr_body.as_bytes(),
+        )
+        .unwrap();
+        let dup_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/epr/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_CLIENT, &sig2.client)
+                    .header(HEADER_TIME, &sig2.time)
+                    .header(HEADER_NONCE, &sig2.nonce)
+                    .header(HEADER_SIGNATURE, &sig2.signature)
+                    .header(HEADER_IDEMPOTENCY_KEY, "SHP-AT-999")
+                    .body(Body::from(epr_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(dup_resp.status(), StatusCode::CREATED);
+
+        // EPR-Summary abrufen (signiert) -> Netto 100.0 g (120 - 20), Gewerbe 120.0 g
+        let sig3 = sign_cradipa_request(
+            &creds,
+            "GET",
+            "/api/v1/epr/summary?period=2027-02",
+            now,
+            "00000000000000000000000000000003",
+            b"",
+        )
+        .unwrap();
+        let sum_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/epr/summary?period=2027-02")
+                    .header(HEADER_CLIENT, &sig3.client)
+                    .header(HEADER_TIME, &sig3.time)
+                    .header(HEADER_NONCE, &sig3.nonce)
+                    .header(HEADER_SIGNATURE, &sig3.signature)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sum_resp.status(), StatusCode::OK);
+        let sum_bytes = axum::body::to_bytes(sum_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let sum_json: Value = serde_json::from_slice(&sum_bytes).unwrap();
+        assert_eq!(sum_json["totals_grams"]["AT"]["PAP 20"], json!(100.0));
+        assert_eq!(
+            sum_json["breakdown"]["AT"]["PAP 20"]["commercial_grams"],
+            json!(120.0)
+        );
+
+        // 4. CR-09: PPWR-Assess liefert zusätzlich Karton- & Produktvolumina in cm³
+        let ppwr_body = json!({
+            "carton_id": "BOX-S",
+            "carton_inner_mm": { "l": 200.0, "w": 100.0, "h": 100.0 },
+            "sales_boxes": [{ "l": 100.0, "w": 100.0, "h": 100.0 }]
+        })
+        .to_string();
+        let sig_ppwr = sign_cradipa_request(
+            &creds,
+            "POST",
+            "/api/v1/ppwr/assess",
+            now,
+            "00000000000000000000000000000006",
+            ppwr_body.as_bytes(),
+        )
+        .unwrap();
+        let ppwr_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/ppwr/assess")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_CLIENT, &sig_ppwr.client)
+                    .header(HEADER_TIME, &sig_ppwr.time)
+                    .header(HEADER_NONCE, &sig_ppwr.nonce)
+                    .header(HEADER_SIGNATURE, &sig_ppwr.signature)
+                    .body(Body::from(ppwr_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ppwr_resp.status(), StatusCode::OK);
+        let ppwr_bytes = axum::body::to_bytes(ppwr_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let ppwr_json: Value = serde_json::from_slice(&ppwr_bytes).unwrap();
+        assert_eq!(ppwr_json["carton_volume_cm3"], json!(2000.0));
+        assert_eq!(ppwr_json["products_volume_cm3"], json!(1000.0));
+        assert_eq!(ppwr_json["empty_space_pct"], json!(50.0));
+        assert_eq!(ppwr_json["compliant_art24"], json!(true));
+
+        // 5. SD-08 Siegel-Anchor + Proof-Abruf (signiert)
+        let hash = "e".repeat(64);
+        let seal_body = json!({
+            "entries": [{
+                "hash_sha256": hash,
+                "artifact_kind": "epr_summary",
+                "reference": "2027-02"
+            }]
+        })
+        .to_string();
+        let sig4 = sign_cradipa_request(
+            &creds,
+            "POST",
+            "/api/v1/seals/anchor",
+            now,
+            "00000000000000000000000000000004",
+            seal_body.as_bytes(),
+        )
+        .unwrap();
+        let seal_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/seals/anchor")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(HEADER_CLIENT, &sig4.client)
+                    .header(HEADER_TIME, &sig4.time)
+                    .header(HEADER_NONCE, &sig4.nonce)
+                    .header(HEADER_SIGNATURE, &sig4.signature)
+                    .body(Body::from(seal_body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(seal_resp.status(), StatusCode::CREATED);
+
+        let proof_path = format!("/api/v1/seals/proof/{hash}");
+        let sig5 = sign_cradipa_request(
+            &creds,
+            "GET",
+            &proof_path,
+            now,
+            "00000000000000000000000000000005",
+            b"",
+        )
+        .unwrap();
+        let proof_resp = app
+            .oneshot(
+                Request::get(&proof_path)
+                    .header(HEADER_CLIENT, &sig5.client)
+                    .header(HEADER_TIME, &sig5.time)
+                    .header(HEADER_NONCE, &sig5.nonce)
+                    .header(HEADER_SIGNATURE, &sig5.signature)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(proof_resp.status(), StatusCode::OK);
+        let p_bytes = axum::body::to_bytes(proof_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let p_json: Value = serde_json::from_slice(&p_bytes).unwrap();
+        assert_eq!(p_json["verification"]["valid"], json!(true));
     }
 }

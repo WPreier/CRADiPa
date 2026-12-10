@@ -11,10 +11,13 @@
 //! - Empfehlung des kleinsten passenden Versandkartons / der Versandtasche
 //! - Lokale EPR-Materialgewichts-Aggregation nach `Zielland × Materialcode` (z. B. `DE / PAP 20`).
 
-use cradipa_ports::{PackagingCompliancePort, PackagingEvaluationDto, PortError};
+use cradipa_ports::{
+    EprCustomerType, EprMaterialBreakdown, PackagingCompliancePort, PackagingEvaluationDto,
+    PortError,
+};
 use cradipa_schema::{DimensionsMm, PackagingComponent};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use thiserror::Error;
 
 /// Gesetzliche Leervolumen-Obergrenze gemäß PPWR Art. 24 (50,0 %).
@@ -151,16 +154,23 @@ pub fn recommend_carton(
         .min_by(|a, b| a.empty_space_pct.total_cmp(&b.empty_space_pct))
 }
 
-/// Aggregator für nationale EPR-Mengenmeldungen (`Zielland ISO-2 -> Materialcode -> Gramm`).
+/// Aggregator für nationale EPR-Mengenmeldungen (`Zielland ISO-2 -> Materialcode -> Gramm`)
+/// inkl. SD-05 Kundenart (`household` | `commercial`), P-04 Rücknahme-Abzug & Sendungs-Idempotenz.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EprLedger {
-    /// Summierte Verpackungsmassen in Gramm je Zielland und EU-Materialcode.
+    /// Summierte meldepflichtige Netto-Verpackungsmassen in Gramm je Zielland und EU-Materialcode.
     pub totals_grams: BTreeMap<String, BTreeMap<String, f64>>,
+    /// Detaillierte Aufschlüsselung je Zielland und Materialcode (Brutto, P-04 Abzug, Netto, Haushalt/Gewerbe).
+    #[serde(default)]
+    pub breakdown: BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>>,
+    /// Bereits verbuchte Sendungskennungen zur Idempotenz-Sicherung.
+    #[serde(default)]
+    pub recorded_shipment_ids: BTreeSet<String>,
 }
 
 impl EprLedger {
     /// Verbucht eine Versandbuchung (Verkaufsverpackungs-Komponenten + Versandkarton + ggf. Füllmaterial)
-    /// auf das jeweilige EU-Zielland (z. B. `DE`, `AT`, `FR`, `IT`).
+    /// auf das jeweilige EU-Zielland (z. B. `DE`, `AT`, `FR`, `IT`) als Haushaltssendung ohne Rücknahme-Abzug.
     pub fn record_shipment(
         &mut self,
         destination_country_iso2: &str,
@@ -168,25 +178,95 @@ impl EprLedger {
         carton: &ShippingCarton,
         extra_dunnage: &[PackagingComponent],
     ) {
-        let country_entry = self
-            .totals_grams
-            .entry(destination_country_iso2.to_uppercase())
-            .or_default();
+        let _ = self.record_shipment_detailed(
+            None,
+            destination_country_iso2,
+            EprCustomerType::Household,
+            sales_components,
+            carton,
+            extra_dunnage,
+            &[],
+        );
+    }
+
+    /// Verbucht eine Versandbuchung mit optionaler `shipment_id` (idempotent), Kundenart
+    /// (`Household` vs. `Commercial`) und optionalen P-04 Rücknahme-Abzügen.
+    ///
+    /// Gibt `false` zurück, wenn `shipment_id` bereits verbucht wurde (keine Doppelzählung).
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_shipment_detailed(
+        &mut self,
+        shipment_id: Option<&str>,
+        destination_country_iso2: &str,
+        customer_type: EprCustomerType,
+        sales_components: &[PackagingComponent],
+        carton: &ShippingCarton,
+        extra_dunnage: &[PackagingComponent],
+        takeback_deductions: &[PackagingComponent],
+    ) -> bool {
+        if let Some(id) = shipment_id
+            && !id.trim().is_empty()
+            && !self.recorded_shipment_ids.insert(id.trim().to_string())
+        {
+            return false;
+        }
+
+        let country = destination_country_iso2.to_uppercase();
+        let country_breakdown = self.breakdown.entry(country.clone()).or_default();
 
         for comp in sales_components.iter().chain(extra_dunnage.iter()) {
-            *country_entry
-                .entry(comp.material_code.clone())
-                .or_insert(0.0) += comp.mass_grams;
+            Self::add_gross(
+                country_breakdown,
+                &comp.material_code,
+                comp.mass_grams,
+                customer_type,
+            );
         }
 
         if carton.tare_grams > 0.0 {
-            *country_entry
-                .entry(carton.material_code.clone())
-                .or_insert(0.0) += carton.tare_grams;
+            Self::add_gross(
+                country_breakdown,
+                &carton.material_code,
+                carton.tare_grams,
+                customer_type,
+            );
         }
+
+        for ded in takeback_deductions {
+            if ded.mass_grams > 0.0 {
+                let entry = country_breakdown
+                    .entry(ded.material_code.clone())
+                    .or_default();
+                entry.takeback_deduction_grams += ded.mass_grams;
+                entry.net_grams = (entry.gross_grams - entry.takeback_deduction_grams).max(0.0);
+            }
+        }
+
+        let country_totals = self.totals_grams.entry(country).or_default();
+        for (mat, detail) in country_breakdown.iter() {
+            country_totals.insert(mat.clone(), detail.net_grams);
+        }
+        true
     }
 
-    /// Liefert die Gesamtmasse in Kilogramm für ein Zielland und einen Materialcode.
+    fn add_gross(
+        country_breakdown: &mut BTreeMap<String, EprMaterialBreakdown>,
+        material_code: &str,
+        grams: f64,
+        customer_type: EprCustomerType,
+    ) {
+        let entry = country_breakdown
+            .entry(material_code.to_string())
+            .or_default();
+        entry.gross_grams += grams;
+        match customer_type {
+            EprCustomerType::Household => entry.household_grams += grams,
+            EprCustomerType::Commercial => entry.commercial_grams += grams,
+        }
+        entry.net_grams = (entry.gross_grams - entry.takeback_deduction_grams).max(0.0);
+    }
+
+    /// Liefert die meldepflichtige Netto-Gesamtmasse in Kilogramm für ein Zielland und einen Materialcode.
     #[must_use]
     pub fn total_kg(&self, country_iso2: &str, material_code: &str) -> f64 {
         self.totals_grams
@@ -195,6 +275,20 @@ impl EprLedger {
             .copied()
             .unwrap_or(0.0)
             / 1_000.0
+    }
+
+    /// Liefert die detaillierte EPR-Aufschlüsselung (Brutto, P-04 Abzug, Netto, Haushalt/Gewerbe).
+    #[must_use]
+    pub fn material_breakdown(
+        &self,
+        country_iso2: &str,
+        material_code: &str,
+    ) -> EprMaterialBreakdown {
+        self.breakdown
+            .get(&country_iso2.to_uppercase())
+            .and_then(|m| m.get(material_code))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -223,6 +317,8 @@ impl PackagingCompliancePort for LocalPpwrAdapter {
             })?;
         Ok(PackagingEvaluationDto {
             carton_id: res.carton_id,
+            carton_volume_cm3: res.carton_volume_cm3,
+            products_volume_cm3: res.products_volume_cm3,
             empty_space_pct: res.empty_space_pct,
             compliant_art24: res.compliant_art24,
         })
@@ -287,5 +383,59 @@ mod tests {
         assert!((ledger.total_kg("DE", "PAP 20") - 0.220).abs() < 1e-6);
         assert!((ledger.total_kg("DE", "PAP 21") - 0.080).abs() < 1e-6);
         assert!((ledger.total_kg("AT", "LDPE 04") - 0.005).abs() < 1e-6);
+    }
+
+    #[test]
+    fn supports_customer_type_takeback_deduction_and_shipment_idempotency() {
+        let mut ledger = EprLedger::default();
+        let carton = ShippingCarton {
+            id: "BOX-S".to_string(),
+            name: "Karton S".to_string(),
+            inner_mm: None,
+            tare_grams: 100.0,
+            material_code: "PAP 20".to_string(),
+        };
+        let takeback = vec![PackagingComponent {
+            material_code: "PAP 20".to_string(),
+            mass_grams: 25.0,
+            recycled_content_pct: None,
+        }];
+
+        assert!(ledger.record_shipment_detailed(
+            Some("SHP-2027-001"),
+            "AT",
+            EprCustomerType::Commercial,
+            &[],
+            &carton,
+            &[],
+            &takeback,
+        ));
+        // Idempotente Wiederholung derselben Sendung darf nicht doppelt zählen
+        assert!(!ledger.record_shipment_detailed(
+            Some("SHP-2027-001"),
+            "AT",
+            EprCustomerType::Commercial,
+            &[],
+            &carton,
+            &[],
+            &takeback,
+        ));
+        assert!(ledger.record_shipment_detailed(
+            Some("SHP-2027-002"),
+            "AT",
+            EprCustomerType::Household,
+            &[],
+            &carton,
+            &[],
+            &[],
+        ));
+
+        let b = ledger.material_breakdown("AT", "PAP 20");
+        assert!((b.gross_grams - 200.0).abs() < 1e-6);
+        assert!((b.takeback_deduction_grams - 25.0).abs() < 1e-6);
+        assert!((b.net_grams - 175.0).abs() < 1e-6);
+        assert!((b.commercial_grams - 100.0).abs() < 1e-6);
+        assert!((b.household_grams - 100.0).abs() < 1e-6);
+        assert!((ledger.total_kg("AT", "PAP 20") - 0.175).abs() < 1e-6);
     }
 }

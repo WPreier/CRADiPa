@@ -8,13 +8,26 @@
  * <cradipa-passport> – Barrierefreies (WCAG 2.1 AA / BFSG) Storefront Web Component
  * für CRA, Digitalen Produktpass (DPP/ESPR/BatterieVO), PPWR und GPSR.
  *
- * - Zero Dependencies, Shadow DOM isoliert, keine Cookies, kein Tracking
- * - Austauschbare Datenquelle über Attribut `api-base` (cradipa-edge oder Federation Node)
- *   oder direktes Inline-JSON über `setPassportData(dto)` (Offline/SSR)
+ * Härtung (CR-06 & CR-07 / SD-07):
+ * - 100 % CSP-konform zu `style-src 'self'`: null Inline-<style>, externes Stylesheet über
+ *   `<link rel="stylesheet">` (Attribut `stylesheet-url`, Standard `/assets/cradipa-passport.css`)
+ * - 100 % Same-Origin & statisch: lädt statisches JSON über `passport-url` (z. B. `/pass/{gtin}.json`,
+ *   zur Build-Zeit erzeugt von `ppc-sitegen`), niemals direkte Laufzeit-Calls gegen ein internes `cradipa-edge`
+ * - Zero-JS / SSR-Fallback: bewahrt statisch gerenderte Light-DOM-Pflichtblöcke über `<slot>`
+ * - 100 % Offline-Verifikation im Browser über `cradipa-wasm` (Attribut `wasm-url` + `issuer-public-key-hex`
+ *   oder `setWasmVerifier(mod)`), mit reinem JS-Struktur-Inspektor als Fallback – null Tracking, null Cookies
  */
 export class CradipaPassportElement extends HTMLElement {
   static get observedAttributes() {
-    return ["gtin", "api-base", "country", "lang"];
+    return [
+      "gtin",
+      "passport-url",
+      "stylesheet-url",
+      "wasm-url",
+      "issuer-public-key-hex",
+      "country",
+      "lang",
+    ];
   }
 
   constructor() {
@@ -26,12 +39,13 @@ export class CradipaPassportElement extends HTMLElement {
     this._loading = false;
     this._verifyInput = "";
     this._verifyOutput = null;
+    this._wasmVerifier = null;
   }
 
   connectedCallback() {
     if (this._data) {
       this._render();
-    } else if (this.getAttribute("gtin") && this.getAttribute("api-base")) {
+    } else if (this._resolvePassportUrl()) {
       void this.refresh();
     } else {
       this._render();
@@ -39,8 +53,16 @@ export class CradipaPassportElement extends HTMLElement {
   }
 
   attributeChangedCallback(name, oldVal, newVal) {
-    if (oldVal === newVal) return;
-    if (this.isConnected && this.getAttribute("gtin") && this.getAttribute("api-base")) {
+    if (oldVal === newVal || !this.isConnected) return;
+    if (name === "country" && this._data) {
+      this._applyLocalCountry((newVal || "DE").toUpperCase());
+      return;
+    }
+    if (name === "stylesheet-url" || name === "issuer-public-key-hex") {
+      this._render();
+      return;
+    }
+    if ((name === "passport-url" || name === "gtin") && this._resolvePassportUrl()) {
       void this.refresh();
     }
   }
@@ -53,29 +75,68 @@ export class CradipaPassportElement extends HTMLElement {
     this._render();
   }
 
-  /** Lädt das öffentliche, datensparsame Attestat vom konfigurierten CRADiPa-API-Endpunkt. */
-  async refresh() {
+  /** Injiziert ein bereits geladenes `cradipa-wasm`-Verifier-Modul für 100 % Offline-Kryptoprüfung. */
+  setWasmVerifier(wasmModule) {
+    this._wasmVerifier = wasmModule;
+    if (this.isConnected && this._data) {
+      this._render();
+    }
+  }
+
+  _stylesheetUrl() {
+    return (this.getAttribute("stylesheet-url") || "/assets/cradipa-passport.css").trim();
+  }
+
+  _resolvePassportUrl() {
+    const explicit = (this.getAttribute("passport-url") || "").trim();
+    if (explicit) return explicit;
     const gtin = (this.getAttribute("gtin") || "").trim();
-    const apiBase = (this.getAttribute("api-base") || "").replace(/\/+$/, "");
-    const country = (this.getAttribute("country") || "DE").toUpperCase();
-    const lang = (this.getAttribute("lang") || "de").toLowerCase();
-    if (!gtin || !apiBase) return;
+    if (gtin) return `/pass/${encodeURIComponent(gtin)}.json`;
+    return "";
+  }
+
+  /** Lädt das statische, datensparsame Pass-JSON ausschließlich von derselben Herkunft (Same-Origin). */
+  async refresh() {
+    const url = this._resolvePassportUrl();
+    if (!url) return;
 
     this._loading = true;
     this._error = null;
     this._render();
 
     try {
-      const url = `${apiBase}/api/v1/public/passport/${encodeURIComponent(gtin)}?country=${encodeURIComponent(country)}&lang=${encodeURIComponent(lang)}`;
-      const res = await fetch(url, { headers: { Accept: "application/json" } });
+      const resolved = new URL(url, globalThis.location?.href || "https://localhost/");
+      if (globalThis.location?.origin && resolved.origin !== globalThis.location.origin) {
+        throw new Error("Cross-Origin-Passabruf ist im statischen CSP-Modus gesperrt (CR-07)");
+      }
+      const res = await fetch(resolved.href, {
+        credentials: "same-origin",
+        headers: { Accept: "application/json" },
+      });
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
       this._data = await res.json();
+      const requestedCountry = (this.getAttribute("country") || "").trim().toUpperCase();
+      if (requestedCountry && this._data) {
+        this._applyLocalCountry(requestedCountry, false);
+      }
     } catch (err) {
-      this._error = `Compliance-Daten konnten nicht geladen werden (${err.message}).`;
+      this._error = `Statischer Produktpass konnte nicht geladen werden (${err.message}).`;
     } finally {
       this._loading = false;
+      this._render();
+    }
+  }
+
+  _applyLocalCountry(nextCountry, shouldRender = true) {
+    if (!this._data) return;
+    this._data.country_iso2 = nextCountry;
+    if (this._data.ppwr) {
+      this._data.ppwr.country_sorting_label =
+        (this._data.ppwr.all_sorting_labels || {})[nextCountry] || null;
+    }
+    if (shouldRender) {
       this._render();
     }
   }
@@ -87,136 +148,26 @@ export class CradipaPassportElement extends HTMLElement {
     if (btn) btn.focus();
   }
 
+  _stylesheetLinkHtml() {
+    return `<link rel="stylesheet" href="${esc(this._stylesheetUrl())}" />`;
+  }
+
   _render() {
-    const style = `
-      :host {
-        display: block;
-        font-family: var(--cradipa-font, system-ui, -apple-system, Segoe UI, Roboto, sans-serif);
-        color: #14181f;
-        --accent: var(--cradipa-accent, #0b5cab);
-        --border: #d5dce4;
-        --bg: #ffffff;
-        --muted: #4b5563;
-      }
-      .card {
-        border: 1px solid var(--border);
-        border-radius: var(--cradipa-radius, 10px);
-        background: var(--bg);
-        padding: 1rem 1.15rem;
-        max-width: 680px;
-      }
-      .header {
-        display: flex;
-        flex-wrap: wrap;
-        justify-content: space-between;
-        align-items: center;
-        gap: 0.5rem;
-        border-bottom: 1px solid var(--border);
-        padding-bottom: 0.75rem;
-        margin-bottom: 0.75rem;
-      }
-      .title { font-size: 1rem; font-weight: 700; margin: 0; }
-      .meta { font-size: 0.82rem; color: var(--muted); margin: 0.15rem 0 0; }
-      .badge {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.35rem;
-        font-size: 0.8rem;
-        font-weight: 600;
-        padding: 0.25rem 0.65rem;
-        border-radius: 999px;
-      }
-      .badge-green { background: #e6f4ea; color: #137333; }
-      .badge-yellow { background: #fef7e0; color: #8a5300; }
-      .badge-red { background: #fce8e6; color: #a50e0e; }
-      .tabs {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.35rem;
-        margin-bottom: 0.85rem;
-      }
-      .tab {
-        appearance: none;
-        border: 1px solid var(--border);
-        background: #f6f8fa;
-        color: #14181f;
-        padding: 0.42rem 0.72rem;
-        border-radius: 6px;
-        font-size: 0.84rem;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .tab[aria-selected="true"] {
-        background: var(--accent);
-        color: #ffffff;
-        border-color: var(--accent);
-      }
-      .tab:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 2px; }
-      .panel { font-size: 0.88rem; line-height: 1.48; }
-      .grid { display: grid; grid-template-columns: 1fr auto; gap: 1rem; align-items: start; }
-      .qr { width: 132px; height: 132px; }
-      .qr svg { width: 100%; height: 100%; display: block; }
-      dl { margin: 0; display: grid; grid-template-columns: minmax(135px, auto) 1fr; gap: 0.3rem 0.75rem; }
-      dt { font-weight: 600; color: var(--muted); }
-      dd { margin: 0; }
-      ul { margin: 0.4rem 0 0; padding-left: 1.15rem; }
-      .country-bar { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-top: 0.6rem; font-size: 0.8rem; }
-      .country-btn {
-        border: 1px solid var(--border);
-        background: #fff;
-        padding: 0.18rem 0.5rem;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 0.78rem;
-      }
-      .country-btn[aria-pressed="true"] { background: #14181f; color: #fff; border-color: #14181f; }
-      .verify-box { margin-top: 0.75rem; display: grid; gap: 0.5rem; }
-      .verify-textarea {
-        width: 100%;
-        min-height: 78px;
-        box-sizing: border-box;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 0.78rem;
-        padding: 0.45rem;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-      }
-      .verify-btn {
-        justify-self: start;
-        border: 1px solid var(--accent);
-        background: var(--accent);
-        color: #fff;
-        padding: 0.38rem 0.75rem;
-        border-radius: 6px;
-        font-size: 0.82rem;
-        font-weight: 600;
-        cursor: pointer;
-      }
-      .verify-result {
-        background: #f6f8fa;
-        border: 1px solid var(--border);
-        border-radius: 6px;
-        padding: 0.55rem 0.7rem;
-        font-size: 0.8rem;
-        white-space: pre-wrap;
-        word-break: break-word;
-      }
-      .footer { margin-top: 0.8rem; padding-top: 0.55rem; border-top: 1px solid var(--border); font-size: 0.75rem; color: var(--muted); }
-      @media (max-width: 520px) { .grid { grid-template-columns: 1fr; } }
-    `;
+    const cssLink = this._stylesheetLinkHtml();
 
     if (this._loading) {
-      this.shadowRoot.innerHTML = `<style>${style}</style><section class="card" aria-busy="true"><p>Lade EU-Produktpass &amp; Compliance-Nachweis…</p></section>`;
+      this.shadowRoot.innerHTML = `${cssLink}<section class="card" aria-busy="true"><p>Lade EU-Produktpass &amp; Compliance-Nachweis…</p></section>`;
       return;
     }
 
     if (this._error) {
-      this.shadowRoot.innerHTML = `<style>${style}</style><section class="card" role="alert"><p>${esc(this._error)}</p></section>`;
+      this.shadowRoot.innerHTML = `${cssLink}<section class="card" role="alert"><p>${esc(this._error)}</p><slot></slot></section>`;
       return;
     }
 
+    // Zero-JS / SSR-Fallback: Zeigt statisch gerenderte Pflichtblöcke im Light DOM unverändert an
     if (!this._data) {
-      this.shadowRoot.innerHTML = `<style>${style}</style><section class="card"><p>Keine Compliance-Daten geladen (Attribut <code>gtin</code> &amp; <code>api-base</code> setzen).</p></section>`;
+      this.shadowRoot.innerHTML = `${cssLink}<slot><section class="card"><p>Keine Compliance-Daten geladen (statisches <code>passport-url</code>-Attribut oder <code>setPassportData(dto)</code> setzen).</p></section></slot>`;
       return;
     }
 
@@ -234,13 +185,13 @@ export class CradipaPassportElement extends HTMLElement {
       { id: "cra", label: "Cybersicherheit (CRA)" },
       { id: "ppwr", label: "Verpackung (PPWR)" },
       { id: "gpsr", label: "Sicherheit (GPSR)" },
-      { id: "verify", label: "Krypto & ZK" },
+      { id: "verify", label: "Krypto & ZK (Offline)" },
     ];
 
     const panelHtml = this._renderPanel(d);
 
     this.shadowRoot.innerHTML = `
-      <style>${style}</style>
+      ${cssLink}
       <section class="card" aria-label="EU Produkt-Compliance (CRADiPa)">
         <header class="header">
           <div>
@@ -260,7 +211,7 @@ export class CradipaPassportElement extends HTMLElement {
         </div>
         <div class="panel" role="tabpanel">${panelHtml}</div>
         <footer class="footer">
-          Bereitgestellt über CRADiPa (Apache 2.0 · Zero-Tracking) · Zielland: <strong>${esc(d.country_iso2)}</strong>
+          Bereitgestellt über CRADiPa (Apache 2.0 · Zero-Tracking · Offline-Verifikation) · Zielland: <strong>${esc(d.country_iso2)}</strong>
         </footer>
       </section>
     `;
@@ -283,12 +234,7 @@ export class CradipaPassportElement extends HTMLElement {
       btn.addEventListener("click", () => {
         const nextCountry = btn.dataset.country;
         this.setAttribute("country", nextCountry);
-        if (!this.getAttribute("api-base") && this._data) {
-          this._data.country_iso2 = nextCountry;
-          this._data.ppwr.country_sorting_label =
-            (this._data.ppwr.all_sorting_labels || {})[nextCountry] || null;
-          this._render();
-        }
+        this._applyLocalCountry(nextCountry);
       });
     });
 
@@ -300,11 +246,31 @@ export class CradipaPassportElement extends HTMLElement {
       });
     }
     if (verifyBtn) {
-      verifyBtn.addEventListener("click", () => void this._runBrowserVerify());
+      verifyBtn.addEventListener("click", () => void this._runOfflineBrowserVerify());
     }
   }
 
-  async _runBrowserVerify() {
+  async _ensureWasmVerifier() {
+    if (this._wasmVerifier) return this._wasmVerifier;
+    const wasmUrl = (this.getAttribute("wasm-url") || "").trim();
+    if (!wasmUrl) return null;
+    try {
+      const resolved = new URL(wasmUrl, globalThis.location?.href || "https://localhost/");
+      if (globalThis.location?.origin && resolved.origin !== globalThis.location.origin) {
+        return null;
+      }
+      const mod = await import(resolved.href);
+      if (typeof mod.default === "function") {
+        await mod.default();
+      }
+      this._wasmVerifier = mod;
+      return mod;
+    } catch {
+      return null;
+    }
+  }
+
+  async _runOfflineBrowserVerify() {
     const raw = (this._verifyInput || "").trim();
     if (!raw) {
       this._verifyOutput = "Bitte zuerst ein SD-JWT-Attestat oder ein ZkProofEnvelope-JSON einfügen.";
@@ -312,30 +278,36 @@ export class CradipaPassportElement extends HTMLElement {
       return;
     }
 
-    const apiBase = (this.getAttribute("api-base") || "").replace(/\/+$/, "");
     const isJsonProof = raw.startsWith("{");
+    const pubKeyHex = (this.getAttribute("issuer-public-key-hex") || "").trim();
+    const wasm = await this._ensureWasmVerifier();
 
-    if (apiBase) {
+    // 1. Echte kryptografische 100-%-Offline-Prüfung über cradipa-wasm (Ed25519 / SD-JWT / ZK)
+    if (wasm && pubKeyHex) {
       try {
-        const endpoint = isJsonProof
-          ? `${apiBase}/api/v1/zk/verify`
-          : `${apiBase}/api/v1/verify/attestation/trusted`;
-        const body = isJsonProof ? raw : JSON.stringify({ token: raw });
-        const res = await fetch(endpoint, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "application/json" },
-          body,
-        });
-        const parsed = await res.json();
-        this._verifyOutput = JSON.stringify(parsed, null, 2);
+        const rawResult = isJsonProof
+          ? wasm.verify_zk_proof_for_browser?.(raw, pubKeyHex)
+          : wasm.verify_sd_jwt_for_browser?.(raw, pubKeyHex);
+        if (typeof rawResult === "string") {
+          this._verifyOutput = JSON.stringify(
+            {
+              mode: "cradipa-wasm-offline",
+              ...JSON.parse(rawResult),
+            },
+            null,
+            2
+          );
+          this._render();
+          return;
+        }
       } catch (err) {
-        this._verifyOutput = `Live-Prüfung fehlgeschlagen (${err.message}).`;
+        this._verifyOutput = `WASM-Prüfung fehlgeschlagen (${err.message}).`;
+        this._render();
+        return;
       }
-      this._render();
-      return;
     }
 
-    // Offline-Strukturprüfung direkt im Browser (ohne Server, Zero-Tracking)
+    // 2. Fallback: Reiner Browser-Struktur-Inspektor (ohne Netzwerkaufruf, Zero-Tracking)
     try {
       if (isJsonProof) {
         const env = JSON.parse(raw);
@@ -347,7 +319,7 @@ export class CradipaPassportElement extends HTMLElement {
             issuer_did: env.issuer_did || "unbekannt",
             program_vkey_sha256: env.program_vkey_sha256 || null,
             public_outputs: env.public_outputs || null,
-            note: "Für kryptografische Ed25519/ZK-Signaturprüfung api-base auf cradipa-edge setzen oder CLI cradipa-verify nutzen.",
+            note: "Für kryptografische Ed25519/ZK-Prüfung im Browser `wasm-url` + `issuer-public-key-hex` setzen oder CLI `cradipa-verify` nutzen.",
           },
           null,
           2
@@ -369,7 +341,7 @@ export class CradipaPassportElement extends HTMLElement {
             policy_pack_version: payload.policy_pack_version,
             disclosed_claims: Object.fromEntries(disclosures.map(([, k, v]) => [k, v])),
             total_sd_hashes: (payload._sd || []).length,
-            note: "Für Signatur- & EUBW-Trust-Anchor-Prüfung api-base setzen oder CLI cradipa-verify nutzen.",
+            note: "Für kryptografische Ed25519-Signaturprüfung `wasm-url` + `issuer-public-key-hex` setzen oder CLI `cradipa-verify` nutzen.",
           },
           null,
           2
@@ -443,16 +415,20 @@ export class CradipaPassportElement extends HTMLElement {
     }
 
     if (this._activeTab === "verify") {
+      const hasWasm = Boolean(this._wasmVerifier || this.getAttribute("wasm-url"));
+      const modeText = hasWasm
+        ? "Offline-Kryptoprüfung im Browser (cradipa-wasm · zero network)"
+        : "Offline-Struktur-Inspektor im Browser (kein Backend-Zugriff)";
       return `
         <dl>
           <dt>Policy-Engine</dt><dd><code>${esc(d.policy_decision?.engine_id || "regorus")}</code> (${esc(d.policy_decision?.policy_pack_version || "eu-core")})</dd>
           <dt>SBOM-Commitment</dt><dd><code>${esc(d.cra.sbom_commitment_sha256 || "Kein SBOM-Hash hinterlegt")}</code></dd>
-          <dt>Prüf-Modus</dt><dd>${this.getAttribute("api-base") ? "Live-Verifikation über Edge-API & EUBW-Trust-Anchor" : "Offline-Inspektor (Browser)"}</dd>
+          <dt>Prüf-Modus</dt><dd>${esc(modeText)}</dd>
         </dl>
         <div class="verify-box">
-          <label for="cradipa-verify-input"><strong>SD-JWT-Attestat oder ZkProofEnvelope (JSON) prüfen:</strong></label>
+          <label for="cradipa-verify-input"><strong>SD-JWT-Attestat oder ZkProofEnvelope (JSON) offline prüfen:</strong></label>
           <textarea id="cradipa-verify-input" class="verify-textarea" placeholder="SD-JWT (eyJ...~...) oder ZkProofEnvelope JSON hier einfügen...">${esc(this._verifyInput)}</textarea>
-          <button id="cradipa-verify-btn" class="verify-btn" type="button">Attestat / ZK-Beweis prüfen</button>
+          <button id="cradipa-verify-btn" class="verify-btn" type="button">Offline prüfen</button>
           ${this._verifyOutput ? `<pre class="verify-result" role="status">${esc(this._verifyOutput)}</pre>` : ""}
         </div>
       `;

@@ -20,6 +20,20 @@
 //!   (`SP1` / `Noir` zkVM) austauschbar.
 
 pub mod merkle;
+pub mod sd01_hmac;
+pub mod seal;
+
+pub use sd01_hmac::{
+    DOMAIN_PPC_CRADIPA_V1, DOMAIN_PPC_SIGNER_V1, HEADER_CLIENT, HEADER_IDEMPOTENCY_KEY,
+    HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME, MAX_CLOCK_SKEW_SECS, MIN_SECRET_BYTES,
+    Sd01AuthError, Sd01AuthHeaders, Sd01ClientCredentials, Sd01HmacVerifier,
+    canonical_cradipa_signing_line, canonical_signing_line, canonical_signing_line_with_domain,
+    current_unix_secs, hmac_sha256_hex, is_valid_nonce, parse_clients_env, sign_cradipa_request,
+    sign_sd01_request, sign_sd01_request_with_domain, verify_hmac_sha256_hex,
+};
+pub use seal::{
+    NoOpSealAnchor, PPC_SEALS_MAX_BATCH_SIZE, PpcSealServiceProxy, is_valid_sha256_hex,
+};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

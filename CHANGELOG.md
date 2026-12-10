@@ -9,6 +9,29 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.10.0] - 2026-12-10
+
+### Hinzugefügt & Gehärtet (PPCShop-Integration Kap. 50 & Sicherheits-Härtung `CR-01`..`CR-09`)
+- **HMAC-SHA256 Protokoll v1 (`PPC-CRADIPA-v1` & `PPC-SIGNER-v1`) & Fail-Closed-Härtung (`CR-01`, `CR-02`):**
+  - Byte-genaue, reine Rust-Implementierung mit Domänentrennung (`PPC-CRADIPA-v1` für PPCShop ↔ CRADiPa nach Vertrag Fassung 1 §2, `PPC-SIGNER-v1` für `ppc-signer`/`ppc-sealservice`; Kopfzeilen `PPC-Client`, `PPC-Zeit` ±120 s, `PPC-Nonce` 32 Hex einmalig je Client, `PPC-Signatur` zeitkonstant) in `crates/cradipa-crypto/src/sd01_hmac.rs` (verifiziert gegen RFC 4231 & Vertragstestvektor §2).
+  - Bei gesetztem `CRADIPA_HMAC_CLIENTS` schützt die `cradipa-edge`-Middleware alle Endpunkte außer `GET /health` (sowie den eigenständig per Shopify-HMAC geschützten Webhook) und liefert exakt die vereinbarten 401-Fehlertexte (`Anmeldung fehlt`, `Anmeldung ungültig`, `Zeit außerhalb des Fensters`, `Nonce ungültig`, `Nonce schon verwendet`).
+  - **Fail-Closed-Startprüfungen (`validate_startup_security`):** Verweigert den Start ohne `CRADIPA_HMAC_CLIENTS`, wenn `CRADIPA_BIND` nicht Loopback ist oder `CRADIPA_ENV=production` aktiv ist (`CR-01`), sowie ohne `CRADIPA_ISSUER_SEED_HEX` in Produktion (`CR-02`, kein Entwicklungs-Schlüssel-Fallback).
+- **Transparenz-Log- & Siegel-Port (`SD-08`, `TransparencySealPort`):**
+  - Anbieterneutraler Port `TransparencySealPort` (`submit_hashes`, `fetch_proof`, `verify_proof`, Standard-Aufbewahrung >= 10 Jahre gemäß CRA H-09, inkl. PQC-Hybrid-Erkennung Ed25519 + ML-DSA-65 gemäß `CR-03`) in `crates/cradipa-ports`.
+  - Zwei austauschbare Adapter in `crates/cradipa-crypto/src/seal.rs`: `NoOpSealAnchor` (lokal) und `PpcSealServiceProxy` (API v1 `/v1/hashes` & `/v1/nachweis/{hash}`, SD-01 HMAC, Apache-2.0-§6-Markenhinweis) sowie Edge-Endpunkte `POST /api/v1/seals/anchor` und `GET /api/v1/seals/proof/{hash}`.
+- **PPCShop Katalog-Adapter & dynamischer Policy-Loader (`SD-04`):**
+  - `PpcShopCatalogSource` (`CatalogSource` über `ExternalProxyPort`) in `crates/cradipa-connectors` für `GET /api/v1/compliance/katalog` mit `ETag`/`If-None-Match`, `PPC-CRADIPA-v1` HMAC (`cradipa`) und `products`/`envelopes`-Antwortformat.
+  - `RegorusPolicyEngine::load_extra_policy_dir` (`CRADIPA_EXTRA_POLICY_DIR`) in `crates/cradipa-policy` zum dynamischen Nachladen shop-spezifischer `.rego`-Pakete (z. B. `ppc.rego`) inkl. automatischer Package-Erkennung neben `eu-core.rego`.
+  - `POST /api/v1/products` unterstützt `Idempotency-Key` und liefert direkt die evaluierte Compliance-Ampel (`policy_decision`).
+- **Packplatz-Volumina & EPR-Idempotenz (`SD-05`, `CR-08`, `CR-09`):**
+  - `POST /api/v1/ppwr/assess` (`PackagingEvaluationDto`) liefert jetzt zusätzlich `carton_volume_cm3` und `products_volume_cm3` als Nachweisgrößen (`CR-09`).
+  - `EprShipmentRecord`, `EprLedger` (`cradipa-ppwr`) und alle drei `ComplianceVault`-Adapter (`InMemoryVault`, `JsonFileVault`, `SqliteVault` inkl. Online-Schema-Migration) um Kundenart (`household` | `commercial`), P-04 Rücknahme-Abzug (`takeback_deduction_grams`) und Sendungs-Idempotenz (`shipment_id` bzw. `Idempotency-Key`, `CR-08`) erweitert; `GET /api/v1/epr/summary` liefert sowohl `totals_grams` (Netto) als auch `breakdown`.
+- **Strikte CSP & statischer Offline-WASM-Betrieb für `<cradipa-passport>` (`CR-06`, `CR-07`, `SD-07`):**
+  - Alle Shadow-DOM-Stile in externe `web/passport-widget/cradipa-passport.css` ausgelagert (null Inline-`<style>`, 100 % `style-src 'self'`).
+  - Statisches Same-Origin-JSON (`passport-url="/pass/{gtin}.json"`), Light-DOM-`<slot>`-Fallback für Zero-JS-SSR-Pflichtblöcke und 100 % Offline-Prüfung via `cradipa-wasm` (`wasm-url` + `issuer-public-key-hex`, keine Laufzeit-POSTs gegen `cradipa-edge`).
+- **Einheitliche Versionierung (`CR-04`):**
+  - Workspace, `GET /health` (inkl. `envelope_version` & `auth_mode`), `README.md` und `CHANGELOG.md` auf `0.10.0` vereinheitlicht; automatische Prüfung `version-check` in `cargo xtask check` ergänzt (inkl. `.css` im `license-check`).
+
 ## [0.9.0] - 2026-12-09
 
 ### Hinzugefügt

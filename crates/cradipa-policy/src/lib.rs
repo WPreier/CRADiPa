@@ -18,6 +18,9 @@ use cradipa_ports::{
 };
 use cradipa_schema::ComplianceEnvelope;
 use serde::Serialize;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 /// Standardmäßig eingebettetes EU-Basis-Regelpaket (`policies/eu-core.rego`).
 pub const DEFAULT_EU_CORE_REGO: &str = include_str!("../../../policies/eu-core.rego");
@@ -55,6 +58,77 @@ impl RegorusPolicyEngine {
             pack_version: pack_version.into(),
             rego_modules,
         }
+    }
+
+    /// Fügt ein zusätzliches `.rego`-Modul (z. B. `ppc.rego` für shop-spezifische Regeln) hinzu.
+    pub fn add_rego_module(&mut self, name: impl Into<String>, source: impl Into<String>) {
+        self.rego_modules.push((name.into(), source.into()));
+    }
+
+    /// Lädt alle `.rego`-Dateien aus einem Verzeichnis (`CRADIPA_EXTRA_POLICY_DIR`) deterministisch
+    /// sortiert nach Dateinamen zusätzlich zum Basis-Regelpaket.
+    ///
+    /// Gibt die Anzahl zusätzlich geladener `.rego`-Dateien zurück.
+    pub fn load_extra_policy_dir(&mut self, dir: impl AsRef<Path>) -> Result<usize, PortError> {
+        let dir_path = dir.as_ref();
+        let entries = fs::read_dir(dir_path).map_err(|err| PortError::AdapterFailure {
+            adapter: "regorus-0.15".to_string(),
+            detail: format!(
+                "Extra-Policy-Verzeichnis '{}' nicht lesbar: {err}",
+                dir_path.display()
+            ),
+        })?;
+
+        let mut rego_files = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|err| PortError::AdapterFailure {
+                adapter: "regorus-0.15".to_string(),
+                detail: format!("Verzeichniseintrag nicht lesbar: {err}"),
+            })?;
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rego") {
+                rego_files.push(path);
+            }
+        }
+        rego_files.sort();
+
+        let mut loaded = 0usize;
+        for file_path in rego_files {
+            let source =
+                fs::read_to_string(&file_path).map_err(|err| PortError::AdapterFailure {
+                    adapter: "regorus-0.15".to_string(),
+                    detail: format!(
+                        "Extra-Rego-Datei '{}' nicht lesbar: {err}",
+                        file_path.display()
+                    ),
+                })?;
+            let label = file_path.display().to_string();
+            self.rego_modules.push((label, source));
+            loaded += 1;
+        }
+        if loaded > 0 && !self.pack_version.contains("+extra") {
+            self.pack_version = format!("{}+extra({loaded})", self.pack_version);
+        }
+        Ok(loaded)
+    }
+
+    /// Ermittelt alle eindeutigen `package ...`-Namen der geladenen Rego-Module.
+    fn discovered_packages(&self) -> BTreeSet<String> {
+        let mut pkgs = BTreeSet::new();
+        pkgs.insert("cradipa.eu.core".to_string());
+        for (_, source) in &self.rego_modules {
+            for line in source.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("package ") {
+                    let pkg = rest.split('#').next().unwrap_or("").trim();
+                    if !pkg.is_empty() {
+                        pkgs.insert(pkg.to_string());
+                    }
+                    break;
+                }
+            }
+        }
+        pkgs
     }
 }
 
@@ -102,30 +176,37 @@ impl PolicyEvaluator for RegorusPolicyEngine {
 
         engine.set_input(input_val);
 
-        let result = engine
-            .eval_rule("data.cradipa.eu.core.findings".to_string())
-            .map_err(|err| PortError::AdapterFailure {
-                adapter: self.engine_id().to_string(),
-                detail: format!("Rego-Auswertung fehlgeschlagen: {err}"),
-            })?;
+        let mut findings: Vec<PolicyFinding> = Vec::new();
+        for pkg in self.discovered_packages() {
+            let rule_path = format!("data.{pkg}.findings");
+            let result = engine
+                .eval_rule(rule_path)
+                .map_err(|err| PortError::AdapterFailure {
+                    adapter: self.engine_id().to_string(),
+                    detail: format!("Rego-Auswertung für '{pkg}' fehlgeschlagen: {err}"),
+                })?;
 
-        let result_json = result
-            .to_json_str()
-            .map_err(|err| PortError::AdapterFailure {
-                adapter: self.engine_id().to_string(),
-                detail: format!("Rego-Ergebnis-Serialisierung fehlgeschlagen: {err}"),
-            })?;
+            let result_json = result
+                .to_json_str()
+                .map_err(|err| PortError::AdapterFailure {
+                    adapter: self.engine_id().to_string(),
+                    detail: format!("Rego-Ergebnis-Serialisierung fehlgeschlagen: {err}"),
+                })?;
 
-        let mut findings: Vec<PolicyFinding> = if result_json == "undefined" {
-            Vec::new()
-        } else {
-            serde_json::from_str(&result_json).map_err(|err| PortError::AdapterFailure {
-                adapter: self.engine_id().to_string(),
-                detail: format!("Deserialisierung der Policy-Findings fehlgeschlagen: {err}"),
-            })?
-        };
+            if result_json != "undefined" {
+                let mut pkg_findings: Vec<PolicyFinding> = serde_json::from_str(&result_json)
+                    .map_err(|err| PortError::AdapterFailure {
+                        adapter: self.engine_id().to_string(),
+                        detail: format!(
+                            "Deserialisierung der Policy-Findings aus '{pkg}' fehlgeschlagen: {err}"
+                        ),
+                    })?;
+                findings.append(&mut pkg_findings);
+            }
+        }
 
         findings.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+        findings.dedup();
 
         let overall = if findings.iter().any(|f| f.severity == TrafficLight::Red) {
             TrafficLight::Red
@@ -260,5 +341,44 @@ mod tests {
             "Unerwartete Restbefunde: {:?}",
             compliant.findings
         );
+    }
+
+    #[test]
+    fn loads_extra_policy_directory_like_ppc_rego_alongside_eu_core() {
+        let dir =
+            std::env::temp_dir().join(format!("cradipa-extra-policy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let ppc_rego = r#"
+package cradipa.ppc
+
+import rego.v1
+
+findings contains {
+    "rule_id": "PPC-001",
+    "regulation": "PPC/EIGENBAU",
+    "severity": "yellow",
+    "message": "Eigenmarke erfordert PPC Herstellerakte-Prüfung (Stufe 2).",
+} if {
+    input.envelope.product_identity.shop_role == "manufacturer_own_brand"
+}
+"#;
+        fs::write(dir.join("ppc.rego"), ppc_rego).unwrap();
+
+        let mut engine = RegorusPolicyEngine::with_default_eu_pack();
+        let count = engine.load_extra_policy_dir(&dir).unwrap();
+        assert_eq!(count, 1);
+
+        let env = load_vectors().remove(3); // Eigenmarken-Smart-Plug
+        let ctx = EvaluationContext {
+            target_countries: vec!["DE".to_string(), "AT".to_string()],
+            evaluation_date: "2027-02-18".to_string(),
+        };
+        let decision = engine.evaluate(&env, &ctx).unwrap();
+        assert_eq!(decision.overall, TrafficLight::Yellow);
+        assert!(decision.findings.iter().any(|f| f.rule_id == "PPC-001"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

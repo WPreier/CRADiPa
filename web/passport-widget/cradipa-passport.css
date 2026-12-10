@@ -1,0 +1,229 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+ * Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+ *
+ * Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+ *
+ * Externe Stylesheet-Datei für <cradipa-passport> (CR-06: 100 % konform zu
+ * Content-Security-Policy `style-src 'self'` ohne Inline-<style>).
+ */
+
+:host {
+  display: block;
+  font-family: var(--cradipa-font, system-ui, -apple-system, Segoe UI, Roboto, sans-serif);
+  color: #14181f;
+  --accent: var(--cradipa-accent, #0b5cab);
+  --border: #d5dce4;
+  --bg: #ffffff;
+  --muted: #4b5563;
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: var(--cradipa-radius, 10px);
+  background: var(--bg);
+  padding: 1rem 1.15rem;
+  max-width: 680px;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.title {
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.meta {
+  font-size: 0.82rem;
+  color: var(--muted);
+  margin: 0.15rem 0 0;
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+}
+
+.badge-green {
+  background: #e6f4ea;
+  color: #137333;
+}
+
+.badge-yellow {
+  background: #fef7e0;
+  color: #8a5300;
+}
+
+.badge-red {
+  background: #fce8e6;
+  color: #a50e0e;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.85rem;
+}
+
+.tab {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: #f6f8fa;
+  color: #14181f;
+  padding: 0.42rem 0.72rem;
+  border-radius: 6px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tab[aria-selected="true"] {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+.tab:focus-visible,
+.country-btn:focus-visible,
+.verify-btn:focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+}
+
+.panel {
+  font-size: 0.88rem;
+  line-height: 1.48;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 1rem;
+  align-items: start;
+}
+
+.qr {
+  width: 132px;
+  height: 132px;
+}
+
+.qr svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(135px, auto) 1fr;
+  gap: 0.3rem 0.75rem;
+}
+
+dt {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+}
+
+ul {
+  margin: 0.4rem 0 0;
+  padding-left: 1.15rem;
+}
+
+.country-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+  margin-top: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.country-btn {
+  border: 1px solid var(--border);
+  background: #ffffff;
+  padding: 0.18rem 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.78rem;
+}
+
+.country-btn[aria-pressed="true"] {
+  background: #14181f;
+  color: #ffffff;
+  border-color: #14181f;
+}
+
+.verify-box {
+  margin-top: 0.75rem;
+  display: grid;
+  gap: 0.5rem;
+}
+
+.verify-textarea {
+  width: 100%;
+  min-height: 78px;
+  box-sizing: border-box;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  padding: 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.verify-btn {
+  justify-self: start;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #ffffff;
+  padding: 0.38rem 0.75rem;
+  border-radius: 6px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.verify-result {
+  background: #f6f8fa;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.55rem 0.7rem;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.footer {
+  margin-top: 0.8rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border);
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+@media (max-width: 520px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+}

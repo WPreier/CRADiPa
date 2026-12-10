@@ -1,0 +1,55 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ * Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+ * Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+ *
+ * Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+ */
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  background: #f3f5f8;
+  margin: 0;
+  padding: 2rem 1rem;
+  color: #14181f;
+}
+
+main {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+h1 {
+  font-size: 1.35rem;
+  margin-bottom: 0.35rem;
+}
+
+p.lead {
+  color: #4b5563;
+  margin-top: 0;
+  font-size: 0.92rem;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+button.switch {
+  padding: 0.45rem 0.8rem;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ssr-fallback {
+  border: 1px solid #d5dce4;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 1rem 1.15rem;
+  max-width: 680px;
+}

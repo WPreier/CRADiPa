@@ -18,7 +18,9 @@
 //! an Geschäftslogik, API oder MCP austauschbar (auch künftig gegen PostgreSQL oder einen
 //! internen DB-Proxy-Service).
 
-use cradipa_ports::{ComplianceVault, EprShipmentRecord, PortError};
+use cradipa_ports::{
+    ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord, PortError,
+};
 use cradipa_schema::ComplianceEnvelope;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -106,6 +108,9 @@ impl ComplianceVault for InMemoryVault {
             adapter: self.backend_id().to_string(),
             detail: "RwLock poisoned".to_string(),
         })?;
+        if is_duplicate_epr_shipment(&guard.epr_entries, &entry) {
+            return Ok(());
+        }
         guard.epr_entries.push(entry);
         Ok(())
     }
@@ -119,6 +124,20 @@ impl ComplianceVault for InMemoryVault {
             detail: "RwLock poisoned".to_string(),
         })?;
         Ok(aggregate_entries(&guard.epr_entries, period_prefix))
+    }
+
+    fn aggregate_epr_detailed(
+        &self,
+        period_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>>, PortError> {
+        let guard = self.state.read().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "RwLock poisoned".to_string(),
+        })?;
+        Ok(aggregate_entries_detailed(
+            &guard.epr_entries,
+            period_prefix,
+        ))
     }
 }
 
@@ -239,6 +258,9 @@ impl ComplianceVault for JsonFileVault {
             adapter: self.backend_id().to_string(),
             detail: "Mutex poisoned".to_string(),
         })?;
+        if is_duplicate_epr_shipment(&guard.epr_entries, &entry) {
+            return Ok(());
+        }
         guard.epr_entries.push(entry);
         self.persist(&guard)
     }
@@ -252,6 +274,20 @@ impl ComplianceVault for JsonFileVault {
             detail: "Mutex poisoned".to_string(),
         })?;
         Ok(aggregate_entries(&guard.epr_entries, period_prefix))
+    }
+
+    fn aggregate_epr_detailed(
+        &self,
+        period_prefix: Option<&str>,
+    ) -> Result<BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>>, PortError> {
+        let guard = self.lock.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "Mutex poisoned".to_string(),
+        })?;
+        Ok(aggregate_entries_detailed(
+            &guard.epr_entries,
+            period_prefix,
+        ))
     }
 }
 
@@ -271,27 +307,69 @@ pub(crate) fn validate_epr_entry(entry: &EprShipmentRecord) -> Result<(), PortEr
             detail: "mass_grams muss > 0 sein".to_string(),
         });
     }
+    if !entry.takeback_deduction_grams.is_finite() || entry.takeback_deduction_grams < 0.0 {
+        return Err(PortError::InvalidInput {
+            port: "ComplianceVault",
+            detail: "takeback_deduction_grams muss >= 0 sein".to_string(),
+        });
+    }
     Ok(())
 }
 
-fn aggregate_entries(
+fn is_duplicate_epr_shipment(entries: &[EprShipmentRecord], candidate: &EprShipmentRecord) -> bool {
+    let Some(ref shipment_id) = candidate.shipment_id else {
+        return false;
+    };
+    if shipment_id.trim().is_empty() {
+        return false;
+    }
+    entries.iter().any(|existing| {
+        existing.shipment_id.as_deref() == Some(shipment_id.as_str())
+            && existing.material_code == candidate.material_code
+    })
+}
+
+fn aggregate_entries_detailed(
     entries: &[EprShipmentRecord],
     period_prefix: Option<&str>,
-) -> BTreeMap<String, BTreeMap<String, f64>> {
-    let mut totals: BTreeMap<String, BTreeMap<String, f64>> = BTreeMap::new();
+) -> BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>> {
+    let mut totals: BTreeMap<String, BTreeMap<String, EprMaterialBreakdown>> = BTreeMap::new();
     for entry in entries {
         if let Some(prefix) = period_prefix
             && !entry.booked_date.starts_with(prefix)
         {
             continue;
         }
-        *totals
+        let slot = totals
             .entry(entry.destination_country_iso2.to_uppercase())
             .or_default()
             .entry(entry.material_code.clone())
-            .or_insert(0.0) += entry.mass_grams;
+            .or_default();
+        slot.gross_grams += entry.mass_grams;
+        slot.takeback_deduction_grams += entry.takeback_deduction_grams;
+        match entry.customer_type {
+            EprCustomerType::Household => slot.household_grams += entry.mass_grams,
+            EprCustomerType::Commercial => slot.commercial_grams += entry.mass_grams,
+        }
+        slot.net_grams = (slot.gross_grams - slot.takeback_deduction_grams).max(0.0);
     }
     totals
+}
+
+fn aggregate_entries(
+    entries: &[EprShipmentRecord],
+    period_prefix: Option<&str>,
+) -> BTreeMap<String, BTreeMap<String, f64>> {
+    aggregate_entries_detailed(entries, period_prefix)
+        .into_iter()
+        .map(|(country, mats)| {
+            let net = mats
+                .into_iter()
+                .map(|(mat, detail)| (mat, detail.net_grams))
+                .collect();
+            (country, net)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -319,32 +397,61 @@ mod tests {
 
         vault
             .record_epr_entry(EprShipmentRecord {
+                shipment_id: Some("SHP-2027-01".to_string()),
                 booked_date: "2027-02-18".to_string(),
                 destination_country_iso2: "de".to_string(),
                 material_code: "PAP 20".to_string(),
                 mass_grams: 110.0,
+                customer_type: EprCustomerType::Household,
+                takeback_deduction_grams: 10.0,
+            })
+            .unwrap();
+        // Idempotente Wiederholung derselben Sendung + Materialcode darf nicht doppelt zählen
+        vault
+            .record_epr_entry(EprShipmentRecord {
+                shipment_id: Some("SHP-2027-01".to_string()),
+                booked_date: "2027-02-18".to_string(),
+                destination_country_iso2: "de".to_string(),
+                material_code: "PAP 20".to_string(),
+                mass_grams: 110.0,
+                customer_type: EprCustomerType::Household,
+                takeback_deduction_grams: 10.0,
             })
             .unwrap();
         vault
             .record_epr_entry(EprShipmentRecord {
+                shipment_id: Some("SHP-2027-02".to_string()),
                 booked_date: "2027-02-19".to_string(),
                 destination_country_iso2: "DE".to_string(),
                 material_code: "PAP 20".to_string(),
-                mass_grams: 40.0,
+                mass_grams: 50.0,
+                customer_type: EprCustomerType::Commercial,
+                takeback_deduction_grams: 0.0,
             })
             .unwrap();
         vault
             .record_epr_entry(EprShipmentRecord {
+                shipment_id: None,
                 booked_date: "2026-12-08".to_string(),
                 destination_country_iso2: "AT".to_string(),
                 material_code: "LDPE 04".to_string(),
                 mass_grams: 12.0,
+                customer_type: EprCustomerType::Household,
+                takeback_deduction_grams: 0.0,
             })
             .unwrap();
 
         let agg_2027 = vault.aggregate_epr_grams(Some("2027")).unwrap();
         assert!((agg_2027["DE"]["PAP 20"] - 150.0).abs() < 1e-6);
         assert!(!agg_2027.contains_key("AT"));
+
+        let detailed = vault.aggregate_epr_detailed(Some("2027")).unwrap();
+        let de_pap = &detailed["DE"]["PAP 20"];
+        assert!((de_pap.gross_grams - 160.0).abs() < 1e-6);
+        assert!((de_pap.takeback_deduction_grams - 10.0).abs() < 1e-6);
+        assert!((de_pap.net_grams - 150.0).abs() < 1e-6);
+        assert!((de_pap.household_grams - 110.0).abs() < 1e-6);
+        assert!((de_pap.commercial_grams - 50.0).abs() < 1e-6);
 
         assert!(vault.delete_by_gtin("4023125030574").unwrap());
         assert!(!vault.delete_by_gtin("4023125030574").unwrap());

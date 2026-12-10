@@ -161,181 +161,181 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "21f46fbcd588fc180c11fda1ed54d004f4908ae8db49a93ab86bbfadc308bd11"
+          "content": "311cad42289893cec916ae3313b26d64e713ec5a76e22418730ece1a881bbbb6"
         }
       ],
       "name": "cradipa-connectors",
-      "purl": "pkg:cargo/cradipa-connectors@0.9.0",
+      "purl": "pkg:cargo/cradipa-connectors@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "2a5e22f2824e355ba08821b4871edc7d2471db844ef9d7cabc8d37621cd7c22b"
+          "content": "2dae23b24c1fc06cac7e7bc54235411db93ceda10c5ed53923e91898b7366a34"
         }
       ],
       "name": "cradipa-cra",
-      "purl": "pkg:cargo/cradipa-cra@0.9.0",
+      "purl": "pkg:cargo/cradipa-cra@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "964ca2f619c469adc090ef00ab0a7ea931140a68c29abe82cd0c1238b356ad71"
+          "content": "8f6731789fd57bfd70943b96172185494a01d503b5786a97b906ec8364f39b35"
         }
       ],
       "name": "cradipa-crypto",
-      "purl": "pkg:cargo/cradipa-crypto@0.9.0",
+      "purl": "pkg:cargo/cradipa-crypto@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "43502d86df7ab00337af870b4af0e897a34e6eb4fadd76980d9295847387bc4e"
+          "content": "673b201d0d88e32fc860a2deb83097c47691896a22e963d5e888628c9a0b04ea"
         }
       ],
       "name": "cradipa-dpp",
-      "purl": "pkg:cargo/cradipa-dpp@0.9.0",
+      "purl": "pkg:cargo/cradipa-dpp@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "eab28169d04fc76678d6d9e3ffa6dbef309217927a707bd1c5a04e95c713fd44"
+          "content": "9f0ea56cf29f60d2a5b36640b717ed82331962905ed12e2b465d1636f42c5b90"
         }
       ],
       "name": "cradipa-edge",
-      "purl": "pkg:cargo/cradipa-edge@0.9.0",
+      "purl": "pkg:cargo/cradipa-edge@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "65d8a064ca62e9add0d615456b91ef09f7514bd424686e027e58330e12ef7777"
+          "content": "de469c184079ce3394e6cd12568982d3d985c977c4918f3071ad438db04c6f67"
         }
       ],
       "name": "cradipa-federation",
-      "purl": "pkg:cargo/cradipa-federation@0.9.0",
+      "purl": "pkg:cargo/cradipa-federation@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e9d0cdc6ad8b1614fbb3b8f910ee8c2511927569b5cab2bc02f7b38ad1a82310"
+          "content": "c8377dd0701a153122ccd9d7a16453b303192574b031805349d9ef75eb7e5d67"
         }
       ],
       "name": "cradipa-mcp",
-      "purl": "pkg:cargo/cradipa-mcp@0.9.0",
+      "purl": "pkg:cargo/cradipa-mcp@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "98b73d37f68df927b46f0ef85b8dd3338694f132840118c543c9a671b1f8937d"
+          "content": "9e35c8a3a52fe614a45aee2dd3e6ff0ba6e149c1a6ac4b9c1e2411a1f2308992"
         }
       ],
       "name": "cradipa-monitor",
-      "purl": "pkg:cargo/cradipa-monitor@0.9.0",
+      "purl": "pkg:cargo/cradipa-monitor@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "e2899432ce3bd93dbaa8a0ff0d97dd290a6405db3f82d0e6d2b020d636e00bc8"
+          "content": "e56885ad868b62aa3a25821b96ad5c84a38c12279f62718e93277f340ffc07c2"
         }
       ],
       "name": "cradipa-policy",
-      "purl": "pkg:cargo/cradipa-policy@0.9.0",
+      "purl": "pkg:cargo/cradipa-policy@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8771f0d0172533d66a6d4594f92e1f2ddf1b3534eae43c8d14c86bb4baee31c9"
+          "content": "3a191c97a4c2ac89e527c3172ae44118efa8279ac15877b7cc71785ac6f55e5a"
         }
       ],
       "name": "cradipa-ports",
-      "purl": "pkg:cargo/cradipa-ports@0.9.0",
+      "purl": "pkg:cargo/cradipa-ports@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "2f2dbb948d9ade895703703c4c60f8990359ff354ee92605d1b23331cf971ecb"
+          "content": "75805611e5c90b3af7d79992c0870927fc8b57d8bb8e6ef0bf34cac1e8023545"
         }
       ],
       "name": "cradipa-ppwr",
-      "purl": "pkg:cargo/cradipa-ppwr@0.9.0",
+      "purl": "pkg:cargo/cradipa-ppwr@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "7493ab9223aaf9115b18981cf7919de0da64497612e5e24580dae635b9ccb1a7"
+          "content": "622f84987e2fff03eeb43d3464df55b3d66d505f81b4bfabdc979237333fe763"
         }
       ],
       "name": "cradipa-schema",
-      "purl": "pkg:cargo/cradipa-schema@0.9.0",
+      "purl": "pkg:cargo/cradipa-schema@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "0f1976be38839715431351d634e63956b8316b96018f95c16e5042770c860639"
+          "content": "35e897f6b5e8cfd5a6836dec2892d6913c055ebc214e32f304541dc2d336c910"
         }
       ],
       "name": "cradipa-vault",
-      "purl": "pkg:cargo/cradipa-vault@0.9.0",
+      "purl": "pkg:cargo/cradipa-vault@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1dcf75e9814a1eb9f4ad7dad792d9dd3e7f02a40323913cbf9bff925daf3436e"
+          "content": "7d43eae582ea18e7c4b47f2f1e5d9925c6d67ddf656b7d81af59f5c571c56edf"
         }
       ],
       "name": "cradipa-wasm",
-      "purl": "pkg:cargo/cradipa-wasm@0.9.0",
+      "purl": "pkg:cargo/cradipa-wasm@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "8fa294b843ae86644eecff40d5158fe0aa81d0618bcd91a4817bcce838a7db12"
+          "content": "50b4c81895d70bedf1489c716a18aeac163e7a6d84191e49600d85876a4065c3"
         }
       ],
       "name": "cradipa-zk",
-      "purl": "pkg:cargo/cradipa-zk@0.9.0",
+      "purl": "pkg:cargo/cradipa-zk@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
@@ -1565,13 +1565,13 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "1acd6af549562c67c6fb57d6462bc563395d188fa67dccd16f5cd521bc313ee6"
+          "content": "f72b7f891f851e2829c6d78d39690ccaf9e535316bba65fee619470d2972b39e"
         }
       ],
       "name": "xtask",
-      "purl": "pkg:cargo/xtask@0.9.0",
+      "purl": "pkg:cargo/xtask@0.10.0",
       "type": "library",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     {
       "hashes": [
@@ -1616,9 +1616,9 @@
         }
       ],
       "name": "cradipa",
-      "purl": "pkg:cargo/cradipa@0.9.0",
+      "purl": "pkg:cargo/cradipa@0.10.0",
       "type": "application",
-      "version": "0.9.0"
+      "version": "0.10.0"
     },
     "timestamp": "2026-12-09T00:00:00Z",
     "tools": {
@@ -1626,7 +1626,7 @@
         {
           "name": "cradipa-xtask-sbom",
           "type": "application",
-          "version": "0.9.0"
+          "version": "0.10.0"
         }
       ]
     }

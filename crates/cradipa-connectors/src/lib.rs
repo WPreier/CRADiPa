@@ -12,6 +12,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
+use cradipa_crypto::sd01_hmac::{Sd01ClientCredentials, current_unix_secs, sign_cradipa_request};
 use cradipa_ports::{CatalogSource, ExternalProxyPort, PortError};
 use cradipa_schema::{
     AttestationMode, BatteryRegulationInfo, CCE_VERSION, ComplianceEnvelope, CraCategory,
@@ -22,7 +23,8 @@ use cradipa_schema::{
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
 
 // ============================================================================
 // Adapter 1: Universeller CSV-Importer (kompatibel mit Excel / JTL-Ameise / ERP)
@@ -614,6 +616,130 @@ pub fn parse_shopify_product_webhook(
     Ok(out)
 }
 
+// ============================================================================
+// Adapter 6: PPCShop Compliance-Katalog Pull-Adapter (SD-04, ETag + SD-01 HMAC)
+// ============================================================================
+
+/// Austauschbarer Pull-Adapter für `GET /api/v1/compliance/katalog` (ShopPlan Kap. 50 SD-04).
+///
+/// Unterstützt `ETag`-Abgleich (`If-None-Match` -> bei unverändertem Stand leere Liste ohne
+/// Re-Import) sowie SD-01 HMAC-v1-Signierung über [`Sd01ClientCredentials`].
+pub struct PpcShopCatalogSource {
+    proxy: Arc<dyn ExternalProxyPort>,
+    credentials: Option<Sd01ClientCredentials>,
+    last_etag: Mutex<Option<String>>,
+    nonce_counter: Mutex<u64>,
+}
+
+impl PpcShopCatalogSource {
+    /// Erzeugt einen neuen PPCShop-Katalog-Adapter über einen austauschbaren [`ExternalProxyPort`].
+    #[must_use]
+    pub fn new(
+        proxy: Arc<dyn ExternalProxyPort>,
+        credentials: Option<Sd01ClientCredentials>,
+    ) -> Self {
+        Self {
+            proxy,
+            credentials,
+            last_etag: Mutex::new(None),
+            nonce_counter: Mutex::new(0),
+        }
+    }
+
+    /// Liefert den zuletzt vom Shop empfangenen `ETag` (falls vorhanden).
+    #[must_use]
+    pub fn last_etag(&self) -> Option<String> {
+        self.last_etag.lock().ok().and_then(|g| g.clone())
+    }
+
+    fn next_nonce(&self) -> String {
+        let seq = self.nonce_counter.lock().map_or(0, |mut g| {
+            *g = g.wrapping_add(1);
+            *g
+        });
+        let digest =
+            Sha256::digest(format!("cradipa-ppcshop:{}:{seq}", current_unix_secs()).as_bytes());
+        let mut out = String::with_capacity(32);
+        for b in &digest[..16] {
+            let _ = write!(out, "{b:02x}");
+        }
+        out
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PpcShopCatalogResponse {
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    not_modified: bool,
+    #[serde(default, alias = "products")]
+    envelopes: Vec<ComplianceEnvelope>,
+}
+
+impl CatalogSource for PpcShopCatalogSource {
+    fn source_id(&self) -> &'static str {
+        "ppcshop-katalog-sd04"
+    }
+
+    fn fetch_envelopes(&self) -> Result<Vec<ComplianceEnvelope>, PortError> {
+        const PATH: &str = "/api/v1/compliance/katalog";
+        let if_none_match = self.last_etag();
+        let mut payload = serde_json::json!({
+            "method": "GET",
+            "path": PATH,
+            "if_none_match": if_none_match
+        });
+
+        if let Some(ref creds) = self.credentials {
+            let nonce = self.next_nonce();
+            let headers =
+                sign_cradipa_request(creds, "GET", PATH, current_unix_secs(), &nonce, b"")?;
+            payload["sd01_headers"] = serde_json::json!({
+                "PPC-Client": headers.client,
+                "PPC-Zeit": headers.time,
+                "PPC-Nonce": headers.nonce,
+                "PPC-Signatur": headers.signature
+            });
+        }
+
+        let raw = self.proxy.invoke(PATH, &payload)?;
+
+        // Unterstützt sowohl strukturiertes `{ etag, not_modified, envelopes }` als auch direktes Array
+        let envelopes = if raw.is_array() {
+            serde_json::from_value::<Vec<ComplianceEnvelope>>(raw).map_err(|err| {
+                PortError::AdapterFailure {
+                    adapter: self.source_id().to_string(),
+                    detail: format!("Ungültiges PPCShop-Katalog-Array: {err}"),
+                }
+            })?
+        } else {
+            let parsed: PpcShopCatalogResponse =
+                serde_json::from_value(raw).map_err(|err| PortError::AdapterFailure {
+                    adapter: self.source_id().to_string(),
+                    detail: format!("Ungültige PPCShop-Katalog-Antwort: {err}"),
+                })?;
+            if let Some(new_etag) = parsed.etag
+                && let Ok(mut guard) = self.last_etag.lock()
+            {
+                *guard = Some(new_etag);
+            }
+            if parsed.not_modified {
+                return Ok(Vec::new());
+            }
+            parsed.envelopes
+        };
+
+        for env in &envelopes {
+            env.validate().map_err(|err| PortError::InvalidInput {
+                port: "CatalogSource",
+                detail: format!("Ungültiges CCE-Envelope '{}' aus PPCShop: {err}", env.id),
+            })?;
+        }
+        Ok(envelopes)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_draft_envelope(
     source_prefix: &str,
@@ -838,5 +964,75 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country
             shopify_items[0].product_identity.name,
             "Shelly Plus Plug S (White)"
         );
+    }
+
+    #[test]
+    fn pulls_ppcshop_katalog_with_sd01_hmac_and_etag_caching() {
+        struct MockPpcShopProxy;
+        impl ExternalProxyPort for MockPpcShopProxy {
+            fn service_name(&self) -> &'static str {
+                "mock-ppcshop-katalog"
+            }
+
+            fn invoke(
+                &self,
+                operation: &str,
+                payload: &serde_json::Value,
+            ) -> Result<serde_json::Value, PortError> {
+                assert_eq!(operation, "/api/v1/compliance/katalog");
+                assert_eq!(
+                    payload["sd01_headers"]["PPC-Client"].as_str(),
+                    Some("cradipa")
+                );
+                let verifier = cradipa_crypto::Sd01HmacVerifier::new(vec![
+                    Sd01ClientCredentials::from_hex("cradipa", &"77".repeat(32)).unwrap(),
+                ])
+                .unwrap();
+                let verified_client = verifier
+                    .verify_request(
+                        "GET",
+                        "/api/v1/compliance/katalog",
+                        payload["sd01_headers"]["PPC-Client"].as_str().unwrap(),
+                        payload["sd01_headers"]["PPC-Zeit"].as_str().unwrap(),
+                        payload["sd01_headers"]["PPC-Nonce"].as_str().unwrap(),
+                        payload["sd01_headers"]["PPC-Signatur"].as_str().unwrap(),
+                        b"",
+                        current_unix_secs(),
+                    )
+                    .unwrap();
+                assert_eq!(verified_client, "cradipa");
+
+                if payload["if_none_match"].as_str() == Some("\"etag-v1\"") {
+                    return Ok(serde_json::json!({
+                        "etag": "\"etag-v1\"",
+                        "not_modified": true,
+                        "products": []
+                    }));
+                }
+
+                let raw = include_str!("../../../fixtures/cce-v0.1-vectors.json");
+                let vectors: serde_json::Value = serde_json::from_str(raw).unwrap();
+                Ok(serde_json::json!({
+                    "envelope_version": "0.1.0",
+                    "etag": "\"etag-v1\"",
+                    "not_modified": false,
+                    "count": 5,
+                    "products": vectors
+                }))
+            }
+        }
+
+        let creds = Sd01ClientCredentials::from_hex("cradipa", &"77".repeat(32)).unwrap();
+        let src = PpcShopCatalogSource::new(Arc::new(MockPpcShopProxy), Some(creds));
+        assert_eq!(src.source_id(), "ppcshop-katalog-sd04");
+
+        // Erster Abruf: liefert alle 5 CCE-Vektoren und merkt sich den ETag
+        let first = src.fetch_envelopes().unwrap();
+        assert_eq!(first.len(), 5);
+        assert_eq!(src.last_etag().as_deref(), Some("\"etag-v1\""));
+
+        // Zweiter Abruf mit If-None-Match -> 304 / not_modified -> leere Liste
+        let second = src.fetch_envelopes().unwrap();
+        assert_eq!(second.len(), 0);
     }
 }
