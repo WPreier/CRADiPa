@@ -57,6 +57,14 @@ Geprüft wurde der gesamte Rust-Workspace **`WPreier/CRADiPa` (`v0.11.0`, 16 Cra
 - **Maßnahme:** Beide Zeitdifferenz-Berechnungen (Clock-Skew-Prüfung und Replay-Cache-Ablauf) wurden auf das überlaufsichere `ts.abs_diff(now_unix_secs)` bzw. `now_unix_secs.abs_diff(*seen_at)` (Rückgabewert `u64`) umgestellt.
 - **Verifikation:** Abgesichert durch `adversarial_fuzz_hmac_sdjwt_zk_and_cra_parsers_never_panic` inkl. `i64::MIN`/`i64::MAX`-Randwerten.
 
+### Befund `SEC-02` – Supply-Chain-Prüfung (`cargo-deny`): `RUSTSEC-2026-0620` (OpenVEX `not_affected`) & `serde` Yank-Update
+- **Auslöser:** Erster produktiver CI-Lauf des neuen `supply-chain` (`cargo-deny`) Jobs in `.github/workflows/ci.yml`.
+- **Befund 1 (`serde 1.0.229` yanked):** `serde`, `serde_core` und `serde_derive` lagen in `Cargo.lock` auf der zurückgezogenen Version `1.0.229`.
+  - **Maßnahme:** Per `cargo update -p serde` auf **`1.0.230`** aktualisiert und `sbom/cradipa-cyclonedx-1.6.json` neu generiert.
+- **Befund 2 (`RUSTSEC-2026-0620` in `curve25519-dalek 4.1.3` via `ed25519-dalek 2.2.0`):** Arithmetik-Fehler ausschließlich im experimentellen **AVX-512-Backend** bei Kompilierung mit **Nightly-Rust** (`4.0.0–4.1.3`).
+  - **OpenVEX-Bewertung:** **`not_affected`** (`justification: vulnerable_code_not_in_execute_path`) — CRADiPa baut in CI, Release-Pipeline und lokal ausschließlich mit **Stable-Rust** ohne AVX-512-Backend (offizieller RustSec-Workaround: *„compile on stable"*). Dokumentiert in `deny.toml` bis `ed25519-dalek` auf `curve25519-dalek >= 5.0.1` anhebt.
+- **Befund 3 (`wildcards = "deny"` auf lokale Workspace-Pfade):** `allow-wildcard-paths = true` in `deny.toml` gesetzt, sodass externe `*`-Wildcards weiterhin strikt verboten bleiben, interne Workspace-`path`-Abhängigkeiten aber sauber erlaubt sind.
+
 ---
 
 ## 4. Verifikations-Ergebnisse (`v0.11.0`, Stand 2026-12-10)
