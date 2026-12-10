@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Stufe-1 Privacy- & Kryptografie-Adapter: Ed25519, RFC 9901 SD-JWT VC, Selective Disclosure & SHA-256 Merkle-Commitments"
 
 [dependencies]

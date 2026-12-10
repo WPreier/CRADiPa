@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "CRA (EU 2024/2847) CycloneDX 1.6+ SBOM-Parser (BSI TR-03183-2), OpenVEX-Auswertung & Privacy-Commitments"
 
 [dependencies]

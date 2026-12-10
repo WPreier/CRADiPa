@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+publish.workspace = true
 description = "Digitaler Produktpass (ESPR EN 18219/18220/18222), GS1 Digital Link QR-Encoder & BatterieVO (EU 2023/1542)"
 
 [dependencies]

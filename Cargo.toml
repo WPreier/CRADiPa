@@ -25,6 +25,7 @@ edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/WPreier/CRADiPa"
 authors = ["Wolfgang Preier & Antigravity (AI Co-Author) <cradipa@users.noreply.github.com>"]
+publish = false
 
 [workspace.dependencies]
 axum = "0.8"
