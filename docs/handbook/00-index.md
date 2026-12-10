@@ -7,7 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa Gesamthandbuch & Technik-Kompendium
 
-> **Version:** `v0.9.0` · **Stand:** 09. Dezember 2026 · **Lizenz:** Apache License 2.0  
+> **Version:** `v0.11.0` · **Stand:** 10. Dezember 2026 · **Lizenz:** Apache License 2.0  
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Willkommen im vollständigen, menschenlesbaren Handbuch zur Open-Source-Software **CRADiPa** (**C**yber **R**esilience **A**ct + **Di**gitaler Produkt**pa**ss + **PPWR**).
@@ -27,11 +27,12 @@ Dieses Handbuch verfolgt ein bewusstes Ziel: **Jeder interessierte Mensch** – 
 | **[02 – Alle Technologien einfach erklärt](02-technologien-einfach-erklaert.md)** | Rust, Hexagonale Architektur (Ports & Adapters), interne Proxies, REST-API, MCP, OPA/Rego (`regorus`), SQLite, GS1 Digital Link, QR-Codes, SBOM/VEX, CSAF/Safety-Gate-Monitoring & ENISA-SRP, Ed25519, SD-JWT, Merkle-Trees, Zero-Knowledge Proofs, Föderation & WCAG Web Components – **jedes Thema mit Schulklassen-Analogie + Tiefenerklärung**. | Nicht-Techniker, Fördergutachter, Architekten |
 | **[03 – Komplette Software-, Modul- & API-Referenz](03-software-module-und-api-referenz.md)** | Vollständige Referenz aller **16 Rust-Crates** (inkl. `cradipa-wasm`, `cradipa-zk` & `cradipa-verify`), Docker/Compose-Setup, Shopware-6-/WooCommerce-/Shopify-Adapter, 19 EU-Regeln & HTTP/MCP-APIs. | Entwickler, Integratoren, technische Prüfer |
 | **[04 – Durchsuchbares Glossar (A–Z)](04-glossar-a-bis-z.md)** | Alphabetisches Nachschlagewerk aller Fachbegriffe, EU-Verordnungen, Normen (EN 18219–18222, ISO/IEC 15459, RFC 9901, BSI TR-03183-2) und Kürzel. | Alle Leser (Strg+F zum schnellen Nachschlagen) |
+| **[Sicherheits- & Prüfprotokoll `v0.11.0`](../security/sicherheitsprotokoll-v0.11.0.md)** | Bedrohungsmodell, vollständige Härtungsmatrix (`CR-01`..`CR-09`, `SD-01`..`SD-08`, `WP 4.2`), Adversarial-Fuzzing-Bericht (`ERR-0006`), Supply-Chain-Prüfung & Betriebs-Checkliste. | Security-Prüfer, Betreiber, Fördergutachter |
 
 ---
 
 ## Verbindung zum Planungs-Repository (`CRADiPa-Plan`)
 
 Planung und Implementierung sind gemäß **ADR-0007** sauber getrennt:
-- **Dieses Repository (`WPreier/CRADiPa`, Public, Apache 2.0):** Enthält den kompletten Quellcode, die automatisierten Tests, die GitHub Actions CI, die JSON-Schemas, die 20-SKU-Testdaten und dieses Software-Handbuch.
-- **Planungs-Repository (`WPreier/CRADiPa-Plan`, Privat):** Enthält die ausführlichen regulatorischen Dossiers (`docs/01`–`docs/08`), das **Förderantrags- & Innovations-Dossier (`docs/09-funding-and-innovation-dossier.md`)**, alle 15 Architekturentscheidungen (**`ADR-0001`–`ADR-0015`**), die **20-SKU-Geizhals-Studie**, das **Fehler- & Behebungsprotokoll (`ERR-0001`–`ERR-0005`)**, das **Aktionsprotokoll (`ACT-0001`–`ACT-0010`)** sowie die **vollständige, zeitgestempelte Projekt- & Gesprächschronik (`docs/logs/project-chronicle-and-qa.md`)**.
+- **Dieses Repository (`WPreier/CRADiPa`, Public, Apache 2.0):** Enthält den kompletten Quellcode, die automatisierten Tests inkl. Adversarial-Fuzzing, die GitHub Actions CI & Release-Pipelines, `deny.toml`, `SECURITY.md`, das Sicherheitsprotokoll (`docs/security/`), die JSON-Schemas, die 20-SKU-Testdaten und dieses Software-Handbuch.
+- **Planungs-Repository (`WPreier/CRADiPa-Plan`, Privat):** Enthält die ausführlichen regulatorischen Dossiers (`docs/01`–`docs/08`), das **Förderantrags- & Innovations-Dossier (`docs/09-funding-and-innovation-dossier.md`)**, alle 17 Architekturentscheidungen (**`ADR-0001`–`ADR-0017`**), die **PPCShop-Integrationsabstimmung (`docs/integration/`)**, die **20-SKU-Geizhals-Studie**, das **Fehler- & Behebungsprotokoll (`ERR-0001`–`ERR-0006`)**, das **Aktionsprotokoll (`ACT-0001`–`ACT-0012`)** sowie die **vollständige, zeitgestempelte Projekt- & Gesprächschronik (`docs/logs/project-chronicle-and-qa.md`)**.

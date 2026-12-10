@@ -438,7 +438,8 @@ impl Sd01HmacVerifier {
         let Ok(ts) = time_header.trim().parse::<i64>() else {
             return Err(Sd01AuthError::InvalidTimestamp);
         };
-        if (ts - now_unix_secs).abs() > MAX_CLOCK_SKEW_SECS {
+        let max_skew = u64::try_from(MAX_CLOCK_SKEW_SECS).unwrap_or(120);
+        if ts.abs_diff(now_unix_secs) > max_skew {
             return Err(Sd01AuthError::InvalidTimestamp);
         }
         if !is_valid_nonce(nonce) {
@@ -462,7 +463,7 @@ impl Sd01HmacVerifier {
             .seen_nonces
             .lock()
             .map_err(|_| Sd01AuthError::InternalError("Nonce-Cache Mutex poisoned".to_string()))?;
-        cache.retain(|_, seen_at| (now_unix_secs - *seen_at).abs() <= MAX_CLOCK_SKEW_SECS);
+        cache.retain(|_, seen_at| now_unix_secs.abs_diff(*seen_at) <= max_skew);
         if cache
             .insert((client_id.to_string(), nonce.to_string()), now_unix_secs)
             .is_some()

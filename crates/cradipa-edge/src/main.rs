@@ -12,18 +12,24 @@
 //! - `CRADIPA_HMAC_CLIENTS`: SD-01 HMAC-Clients (`client_id=<64+hex>,...`; Pflicht bei Produktion oder Nicht-Loopback)
 //! - `CRADIPA_ISSUER_SEED_HEX`: 32-Byte-Ed25519-Seed als 64 Hex-Zeichen (Pflicht bei `CRADIPA_ENV=production`)
 //! - `CRADIPA_EXTRA_POLICY_DIR`: Optionales Verzeichnis für zusätzliche `.rego`-Regelpakete (z. B. `ppc.rego`)
+//! - `CRADIPA_SEAL_SERVICE_URL`: Optionale Basis-URL für `ppc-sealservice` (`http://...`, aktiviert `PpcSealServiceProxy`)
+//! - `CRADIPA_SEAL_CLIENT_ID` / `CRADIPA_SEAL_SECRET_HEX`: Optionale SD-01-Zugangsdaten für `ppc-sealservice`
+//! - `CRADIPA_PPCSHOP_URL`: Optionale Basis-URL für PPCShop-Katalog-Pull (`http://...`, aktiviert `POST /api/v1/sync/ppcshop`)
+//! - `CRADIPA_PPCSHOP_CLIENT_ID` / `CRADIPA_PPCSHOP_SECRET_HEX`: Optionale `PPC-CRADIPA-v1`-Zugangsdaten (Standard-Client: `cradipa`)
 //! - `CRADIPA_VAULT_BACKEND`: `memory` | `json` | `sqlite` (bei Feature `sqlite`)
 //! - `CRADIPA_VAULT_PATH`: Dateipfad für `json` bzw. `sqlite`
 //! - `CRADIPA_SEED_JSON`: Optionaler Pfad zu einem CCE-JSON-Array zum Vorbefüllen
 //! - `CRADIPA_RESOLVER_BASE_URL`: Basis-URL für GS1 Digital Links
 
-use cradipa_connectors::JsonCatalogAdapter;
+use cradipa_connectors::{JsonCatalogAdapter, PpcShopCatalogSource};
 use cradipa_crypto::{
-    Ed25519IssuerKey, NoOpSealAnchor, Sd01HmacVerifier, SdJwtAttestationEngine,
-    StaticTrustAnchorRegistry, parse_clients_env,
+    Ed25519IssuerKey, NoOpSealAnchor, PpcSealServiceProxy, Sd01ClientCredentials, Sd01HmacVerifier,
+    SdJwtAttestationEngine, StaticTrustAnchorRegistry, parse_clients_env,
 };
 use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
-use cradipa_edge::{EdgeSecurityConfig, EdgeServices, build_router, validate_startup_security};
+use cradipa_edge::{
+    EdgeSecurityConfig, EdgeServices, HttpExternalProxy, build_router, validate_startup_security,
+};
 use cradipa_mcp::McpRouter;
 use cradipa_monitor::EnisaSrpExporter;
 use cradipa_policy::RegorusPolicyEngine;
@@ -103,6 +109,50 @@ fn build_policy_engine_from_env() -> Result<Arc<dyn PolicyEvaluator>, String> {
     Ok(Arc::new(policy_engine))
 }
 
+fn build_seal_anchor_from_env() -> Result<Arc<dyn TransparencySealPort>, String> {
+    let Ok(url) = env::var("CRADIPA_SEAL_SERVICE_URL") else {
+        return Ok(Arc::new(NoOpSealAnchor::new()));
+    };
+    if url.trim().is_empty() {
+        return Ok(Arc::new(NoOpSealAnchor::new()));
+    }
+    let proxy = Arc::new(
+        HttpExternalProxy::new("ppc-sealservice-http", &url).map_err(|err| err.to_string())?,
+    );
+    let creds = match env::var("CRADIPA_SEAL_SECRET_HEX") {
+        Ok(hex) if !hex.trim().is_empty() => {
+            let client_id =
+                env::var("CRADIPA_SEAL_CLIENT_ID").unwrap_or_else(|_| "cradipa".to_string());
+            Some(Sd01ClientCredentials::from_hex(client_id, &hex).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    println!("Live TransparencySealPort (PpcSealServiceProxy) aktiv für '{url}'");
+    Ok(Arc::new(PpcSealServiceProxy::new(proxy, creds)))
+}
+
+fn build_ppcshop_catalog_from_env() -> Result<Option<Arc<PpcShopCatalogSource>>, String> {
+    let Ok(url) = env::var("CRADIPA_PPCSHOP_URL") else {
+        return Ok(None);
+    };
+    if url.trim().is_empty() {
+        return Ok(None);
+    }
+    let proxy = Arc::new(
+        HttpExternalProxy::new("ppcshop-katalog-http", &url).map_err(|err| err.to_string())?,
+    );
+    let creds = match env::var("CRADIPA_PPCSHOP_SECRET_HEX") {
+        Ok(hex) if !hex.trim().is_empty() => {
+            let client_id =
+                env::var("CRADIPA_PPCSHOP_CLIENT_ID").unwrap_or_else(|_| "cradipa".to_string());
+            Some(Sd01ClientCredentials::from_hex(client_id, &hex).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    println!("Live PPCShop-Katalog-Adapter aktiv für '{url}' (POST /api/v1/sync/ppcshop)");
+    Ok(Some(Arc::new(PpcShopCatalogSource::new(proxy, creds))))
+}
+
 #[tokio::main]
 async fn main() {
     let bind = env::var("CRADIPA_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
@@ -165,7 +215,14 @@ async fn main() {
     let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
     let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> = Vec::new();
     let incident_exporter: Arc<dyn IncidentReportExporter> = Arc::new(EnisaSrpExporter);
-    let seal_anchor: Arc<dyn TransparencySealPort> = Arc::new(NoOpSealAnchor::new());
+    let seal_anchor = build_seal_anchor_from_env().unwrap_or_else(|err| {
+        eprintln!("Konfigurationsfehler (CRADIPA_SEAL_SERVICE_URL): {err}");
+        process::exit(1);
+    });
+    let ppcshop_catalog = build_ppcshop_catalog_from_env().unwrap_or_else(|err| {
+        eprintln!("Konfigurationsfehler (CRADIPA_PPCSHOP_URL): {err}");
+        process::exit(1);
+    });
     let mcp = Arc::new(McpRouter::new(
         Arc::clone(&policy),
         Arc::clone(&packaging),
@@ -186,6 +243,7 @@ async fn main() {
         advisory_feeds,
         incident_exporter,
         seal_anchor,
+        ppcshop_catalog,
         sd01_auth,
         mcp,
         resolver_base_url,

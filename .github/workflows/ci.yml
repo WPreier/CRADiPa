@@ -37,3 +37,15 @@ jobs:
 
       - name: Verify reproducible CycloneDX 1.6 SBOM
         run: cargo xtask sbom
+
+  supply-chain:
+    name: Supply-Chain Policy (cargo-deny)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run cargo-deny (licenses, advisories, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses bans sources

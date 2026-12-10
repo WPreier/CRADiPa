@@ -20,6 +20,10 @@
 //! - `GET  /01/{gtin14}` – GS1 Digital Link Resolver mit Content-Negotiation (JSON vs. HTML)
 //! - `POST /mcp` – Interner HTTP JSON-RPC 2.0 Proxy zum `cradipa-mcp` Router
 
+pub mod http_proxy;
+
+pub use http_proxy::HttpExternalProxy;
+
 use axum::body::Body;
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -28,7 +32,8 @@ use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use cradipa_connectors::{
-    CsvCatalogAdapter, parse_shopify_product_webhook, verify_shopify_hmac_sha256,
+    CsvCatalogAdapter, PpcShopCatalogSource, parse_shopify_product_webhook,
+    verify_shopify_hmac_sha256,
 };
 use cradipa_crypto::{
     HEADER_CLIENT, HEADER_IDEMPOTENCY_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME,
@@ -139,6 +144,8 @@ pub struct EdgeServices {
     pub incident_exporter: Arc<dyn IncidentReportExporter>,
     /// Austauschbarer Transparenz-Log- & Siegel-Anker (SD-08: `PpcSealServiceProxy` oder `NoOpSealAnchor`).
     pub seal_anchor: Arc<dyn TransparencySealPort>,
+    /// Optionaler Pull-Konnektor für `GET /api/v1/compliance/katalog` (SD-04, `POST /api/v1/sync/ppcshop`).
+    pub ppcshop_catalog: Option<Arc<PpcShopCatalogSource>>,
     /// Optionale SD-01 HMAC-v1-Authentisierung für alle nicht öffentlichen Pfade (CR-01).
     pub sd01_auth: Option<Arc<Sd01HmacVerifier>>,
     /// Interner MCP-Router über dieselben Ports.
@@ -201,6 +208,7 @@ pub fn build_router(services: EdgeServices) -> Router {
         .route("/api/v1/epr/summary", get(handle_epr_summary))
         .route("/api/v1/seals/anchor", post(handle_seal_anchor))
         .route("/api/v1/seals/proof/{hash}", get(handle_seal_proof))
+        .route("/api/v1/sync/ppcshop", post(handle_sync_ppcshop))
         .route("/mcp", post(handle_http_mcp_proxy))
         .route_layer(middleware::from_fn_with_state(
             services.clone(),
@@ -295,6 +303,7 @@ async fn handle_health(State(svc): State<EdgeServices>) -> Json<Value> {
             "zk_verifier": svc.zk_verifier.backend_id(),
             "incident_exporter": svc.incident_exporter.exporter_id(),
             "seal_anchor": svc.seal_anchor.anchor_id(),
+            "ppcshop_catalog_configured": svc.ppcshop_catalog.is_some(),
             "monitoring_feeds_count": svc.advisory_feeds.len()
         }
     }))
@@ -893,9 +902,10 @@ async fn handle_seal_anchor(
     State(svc): State<EdgeServices>,
     Json(req): Json<SealSubmitRequest>,
 ) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
-    let response = svc
-        .seal_anchor
-        .submit_hashes(&req)
+    let anchor = Arc::clone(&svc.seal_anchor);
+    let response = tokio::task::spawn_blocking(move || anchor.submit_hashes(&req))
+        .await
+        .map_err(internal_err)?
         .map_err(bad_request_err)?;
     Ok((
         StatusCode::CREATED,
@@ -907,22 +917,62 @@ async fn handle_seal_proof(
     State(svc): State<EdgeServices>,
     Path(hash): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let proof = svc
-        .seal_anchor
-        .fetch_proof(&hash)
-        .map_err(bad_request_err)?
-        .ok_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(
-                    json!({ "error": format!("Kein Siegel-Nachweis für Hash '{hash}' gefunden") }),
-                ),
-            )
-        })?;
-    let verification = svc.seal_anchor.verify_proof(&proof).map_err(internal_err)?;
+    let anchor = Arc::clone(&svc.seal_anchor);
+    let hash_for_err = hash.clone();
+    let (proof, verification) = tokio::task::spawn_blocking(move || {
+        let Some(proof) = anchor.fetch_proof(&hash)? else {
+            return Ok(None);
+        };
+        let verification = anchor.verify_proof(&proof)?;
+        Ok::<_, cradipa_ports::PortError>(Some((proof, verification)))
+    })
+    .await
+    .map_err(internal_err)?
+    .map_err(bad_request_err)?
+    .ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("Kein Siegel-Nachweis für Hash '{hash_for_err}' gefunden") })),
+        )
+    })?;
     Ok(Json(json!({
         "proof": proof,
         "verification": verification
+    })))
+}
+
+async fn handle_sync_ppcshop(
+    State(svc): State<EdgeServices>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let Some(catalog) = svc.ppcshop_catalog.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "PPCShop-Katalog-Adapter nicht konfiguriert (CRADIPA_PPCSHOP_URL fehlt)"
+            })),
+        ));
+    };
+    let (envelopes, etag) = tokio::task::spawn_blocking(move || {
+        let envs = catalog.fetch_envelopes()?;
+        Ok::<_, cradipa_ports::PortError>((envs, catalog.last_etag()))
+    })
+    .await
+    .map_err(internal_err)?
+    .map_err(internal_err)?;
+
+    let mut synced_gtins = Vec::with_capacity(envelopes.len());
+    for env in envelopes {
+        let gtin = env.product_identity.gtin.clone();
+        svc.vault.upsert_envelope(env).map_err(internal_err)?;
+        synced_gtins.push(gtin);
+    }
+
+    Ok(Json(json!({
+        "status": "synced",
+        "synced_count": synced_gtins.len(),
+        "not_modified": synced_gtins.is_empty() && etag.is_some(),
+        "etag": etag,
+        "gtins": synced_gtins
     })))
 }
 
@@ -1108,6 +1158,7 @@ mod tests {
             advisory_feeds,
             incident_exporter,
             seal_anchor,
+            ppcshop_catalog: None,
             sd01_auth,
             mcp,
             resolver_base_url: "https://id.cradipa.eu".to_string(),

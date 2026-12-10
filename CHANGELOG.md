@@ -9,6 +9,24 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.11.0] - 2026-12-10
+
+### Hinzugefügt & Gehärtet (Live-HTTP-Proxy-Verdrahtung & WP 4.2 Supply-Chain-/Fuzzing-Härtung)
+- **Gehärteter reiner Rust HTTP/1.1-Proxy (`HttpExternalProxy` in `crates/cradipa-edge/src/http_proxy.rs`):**
+  - Null zusätzliche Crates, null C-Abhängigkeiten, `unsafe_code = "forbid"`, harte 5-s-Timeouts, 4-MiB-Antwortdeckel, keine Redirects (SSRF-Schutz), vollständige `PPC-CRADIPA-v1`/`SD-01`-Header-, `If-None-Match`-, `304 Not Modified`- und `404`-Behandlung.
+  - Live-TCP-Integrationstest gegen echten Axum-Mock-Server prüft sowohl `PpcShopCatalogSource` (`PPC-CRADIPA-v1` + `ETag`/`304`) als auch `PpcSealServiceProxy` (`PPC-SIGNER-v1` + `POST /v1/hashes` + `GET /v1/nachweis/{hash}` inkl. Ed25519+ML-DSA-65-Nachweis).
+- **Live-Umgebungsvariablen-Verdrahtung & Sync-Endpunkt in `cradipa-edge`:**
+  - `CRADIPA_SEAL_SERVICE_URL` (+ `CRADIPA_SEAL_CLIENT_ID` / `CRADIPA_SEAL_SECRET_HEX`) aktiviert live `PpcSealServiceProxy` hinter `TransparencySealPort` (statt `NoOpSealAnchor`).
+  - `CRADIPA_PPCSHOP_URL` (+ `CRADIPA_PPCSHOP_CLIENT_ID` / `CRADIPA_PPCSHOP_SECRET_HEX`) aktiviert live `PpcShopCatalogSource` und den neuen geschützten Endpunkt **`POST /api/v1/sync/ppcshop`** (nicht-blockierend über `spawn_blocking`, ETag-gecachtes Upsert in `ComplianceVault`).
+- **WP 4.2 Supply-Chain-Policy, deterministische Adversarial-Fuzz-Suite & Release-Automation:**
+  - `deny.toml` (`cargo-deny`: SPDX-Allowlist ohne GPL/AGPL-Kontamination, RustSec-Advisories, crates.io-Quellenbindung) + eigener CI-Job `supply-chain` in `.github/workflows/ci.yml`.
+  - Deterministische Adversarial-/Fuzz-Testsuite (`crates/cradipa-edge/tests/adversarial_fuzz_test.rs`) gegen alle nicht vertrauenswürdigen Parser (GTIN, CSV, CCE-JSON, HMAC-Header, HTTP-Proxy-URLs, SD-JWT, ZK-Envelopes, CycloneDX 1.6, OpenVEX) – fand und schloss sofort einen potenziellen `i64`-Differenz-Überlauf in `Sd01HmacVerifier` (`abs_diff` statt `(ts - now).abs()`).
+  - Neuer Release-Workflow `.github/workflows/release.yml` für Git-Tags `v*`: baut gelockte Linux-Release-Binaries (`cradipa-edge`, `cradipa-federation`, `cradipa-verify`) + `cradipa-wasm.wasm` + `cradipa-cyclonedx-1.6.json` + `SHA256SUMS.txt` und veröffentlicht automatisch ein GitHub-Release.
+- **Sicherheitsrichtlinie, Sicherheitsprotokoll & Handbuch `v0.11.0`:**
+  - CRA-konforme Sicherheitsrichtlinie [`SECURITY.md`](SECURITY.md) (Responsible Disclosure, ENISA-SRP 24h/72h/14d, Fail-Closed- & Supply-Chain-Garantien).
+  - Formales Sicherheits- & Prüfprotokoll [`docs/security/sicherheitsprotokoll-v0.11.0.md`](docs/security/sicherheitsprotokoll-v0.11.0.md) inkl. Bedrohungsmodell, Härtungsmatrix, Fuzzing-Befund `SEC-01`/`ERR-0006` und Betriebs-Checkliste.
+  - Handbuch (`docs/handbook/00-index.md`, `03-software-module-und-api-referenz.md`) und `README.md` auf `v0.11.0` aktualisiert.
+
 ## [0.10.0] - 2026-12-10
 
 ### Hinzugefügt & Gehärtet (PPCShop-Integration Kap. 50 & Sicherheits-Härtung `CR-01`..`CR-09`)

@@ -29,7 +29,9 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.10.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.11.0)
+├── SECURITY.md                       # CRA-Sicherheitsrichtlinie & Responsible Disclosure (ENISA SRP 24h/72h/14d)
+├── deny.toml                         # WP 4.2 Supply-Chain-Policy (cargo-deny: Lizenzen, Advisories, Quellen)
 ├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
@@ -47,13 +49,14 @@ CRADiPa/
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & EN 18222 EU-DPP-Registry-Proxy
 │   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (eu-core + CRADIPA_EXTRA_POLICY_DIR)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon (SD-01 HMAC, Fail-Closed Guards, Seals, EPR, GS1 & MCP)
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon (PPC-CRADIPA-v1 HMAC, HttpExternalProxy, Live-Sync, Seals, EPR, GS1 & MCP)
 ├── integrations/
 │   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
 ├── sbom/
 │   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 133 Komponenten)
 ├── docs/
-│   └── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
+│   ├── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
+│   └── security/                     # Versionierte Sicherheits- & Prüfprotokolle (sicherheitsprotokoll-v0.11.0.md)
 ├── web/
 │   └── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', Same-Origin JSON, Offline-WASM, WCAG 2.1 AA)
 ├── policies/
@@ -63,7 +66,7 @@ CRADiPa/
 ├── fixtures/
 │   ├── cce-v0.1-vectors.json         # 5 kanonische CCE v0.1 Referenz-Testvektoren
 │   └── benchmark-20-skus.json        # 20 reale Geizhals/Haym/Amazon Marktprodukte (IT/Elektronik)
-└── .github/workflows/ci.yml          # Reines Rust CI (license-check, fmt, clippy, test & --all-features SQLite)
+└── .github/workflows/                # Reines Rust CI (xtask check, SQLite, WASM, cargo-deny) & reproduzierbare Tag-Releases (SBOM + SHA256SUMS)
 ```
 
 ### Ausführliches Handbuch & Einstieg für Menschen (ohne Vorwissen)
@@ -72,11 +75,12 @@ CRADiPa/
 - **[02 – Alle Technologien einfach erklärt](docs/handbook/02-technologien-einfach-erklaert.md)** (Schulklassen-Analogien zu Rust, Ports/MCP, Rego, SQLite, Ed25519, SD-JWT, Merkle, ZKP, Föderation & WCAG)
 - **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 16 Crates, Endpunkte, Austauschbarkeits-Nachweis)
 - **[04 – Durchsuchbares Glossar (A–Z)](docs/handbook/04-glossar-a-bis-z.md)**
+- **[Sicherheitsrichtlinie (`SECURITY.md`)](SECURITY.md)** & **[Sicherheits- & Prüfprotokoll `v0.11.0`](docs/security/sicherheitsprotokoll-v0.11.0.md)**
 
 ### Geplante Erweiterung nach Stufenplan
-- **Phase 1 Abschluss (Pilot-Shop):** Konkreter erster Shop-/WaWi-Proxy-Connector (JTL-Wawi / Shopware 6 / Shopify / WooCommerce) sobald Pilot-Shop feststeht.
+- **Phase 1 Abschluss (Pilot-Shop):** Live-Abnahme mit **PPCShop (`PPC-CRADIPA-v1`)** & **`ppc-sealservice` (`PPC-SIGNER-v1`)** über `HttpExternalProxy` sowie optionale weitere Shop-/WaWi-Adapter.
 - **Phase 3 Ausbau:** Stufe-2b `Sp1ZkVmBackend` / `NoirUltraHonkBackend` hinter `ZkProverPort`/`ZkVerifierPort`, `wasm-pack` Browser-Bundle, EU DPP Registry Live-API (EN 18222) & EUBW/eIDAS-2.0-Anbindung.
-- **Phase 4:** Security-Fuzzing (`cargo-fuzz`), finale harmonisierte CRA-/PPWR-Policy-Packs & Release `v1.0.0`.
+- **Phase 4 (`v1.0.0`):** `cargo-deny`, deterministisches Adversarial-Fuzzing, `SECURITY.md` & reproduzierbare Tag-Releases sind ab `v0.11.0` aktiv; offen für `v1.0.0` sind externe Audits und finale harmonisierte CRA-/PPWR-Policy-Packs.
 
 ---
 
