@@ -7,7 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # Sicherheitsrichtlinie (`SECURITY.md`)
 
-> **Projekt:** CRADiPa (`WPreier/CRADiPa`) · **Version:** `v0.11.0` · **Stand:** 2026-12-10  
+> **Projekt:** CRADiPa (`WPreier/CRADiPa`) · **Version:** `v0.12.0` · **Stand:** 2026-12-18
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 CRADiPa setzt die Anforderungen des **EU Cyber Resilience Act (EU 2024/2847)** nicht nur für Webshop-Produkte um, sondern wendet sie konsequent auf sich selbst an (*Dogfooding*).
@@ -18,8 +18,9 @@ CRADiPa setzt die Anforderungen des **EU Cyber Resilience Act (EU 2024/2847)** n
 
 | Version | Sicherheits-Updates | Status |
 | :--- | :---: | :--- |
-| **`0.11.x`** | ✅ Aktiv unterstützt | Aktuelles Release (mit `HttpExternalProxy`, `cargo-deny`, Adversarial Fuzzing & reproduzierbaren Releases) |
-| `0.10.x` | ⚠️ Sicherheitsfixes nur über Upgrade auf `0.11.x` | Enthält `ERR-0006` (`i64`-Überlauf bei extremen Zeitstempeln in `Sd01HmacVerifier`, behoben ab `0.11.0`) |
+| **`0.12.x`** | ✅ Aktiv unterstützt | Proxy-Freigabeliste und Lastgrenzen gemäß README und Changelog |
+| `0.11.x` | Upgrade auf `0.12.x` empfohlen | Vorversion (mit `HttpExternalProxy`, `cargo-deny`, Adversarial Fuzzing & reproduzierbaren Releases) |
+| `0.10.x` | ⚠️ Sicherheitsfixes nur über Upgrade auf `0.12.x` | Enthält `ERR-0006` (`i64`-Überlauf bei extremen Zeitstempeln in `Sd01HmacVerifier`, behoben ab `0.11.0`) |
 | `< 0.10.0` | ❌ Nicht unterstützt | Vor-Härtungs-Stände |
 
 ---

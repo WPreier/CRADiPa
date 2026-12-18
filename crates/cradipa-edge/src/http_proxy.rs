@@ -35,6 +35,8 @@ pub struct HttpExternalProxy {
     service_label: &'static str,
     host_header: String,
     connect_addr: String,
+    networks: Vec<ipnet::IpNet>,
+    host_allowed: bool,
     base_path: String,
     timeout: Duration,
     max_response_bytes: usize,
@@ -47,6 +49,15 @@ impl HttpExternalProxy {
     /// TLS-/mTLS-Sidecar (`http://127.0.0.1:...`) vorgeschaltet oder ein TLS-Adapter
     /// hinter [`ExternalProxyPort`] eingehängt werden (ADR-0008).
     pub fn new(service_label: &'static str, base_url: &str) -> Result<Self, PortError> {
+        Self::with_allowlist(service_label, base_url, "127.0.0.1,::1")
+    }
+
+    /// Erlaubt nur exakte Hostnamen oder aufgelöste IP-Adressen in den angegebenen Netzen.
+    pub fn with_allowlist(
+        service_label: &'static str,
+        base_url: &str,
+        list: &str,
+    ) -> Result<Self, PortError> {
         let trimmed = base_url.trim().trim_end_matches('/');
         if trimmed.starts_with("https://") {
             return Err(PortError::InvalidInput {
@@ -82,16 +93,59 @@ impl HttpExternalProxy {
             });
         }
 
-        let connect_addr = if authority.contains(':') {
-            authority.to_string()
-        } else {
-            format!("{authority}:80")
+        let invalid = || PortError::InvalidInput {
+            port: "ExternalProxyPort",
+            detail: "Ungültiger Host, Port oder CRADIPA_PROXY_ALLOWLIST".into(),
         };
+        let parsed = authority
+            .parse::<axum::http::uri::Authority>()
+            .map_err(|_| invalid())?;
+        let host = parsed.host();
+        let valid_name = |s: &str| {
+            !s.is_empty()
+                && s.split('.').all(|label| {
+                    !label.is_empty()
+                        && label
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                })
+        };
+        let is_ip = host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok();
+        if !is_ip && !valid_name(host) {
+            return Err(invalid());
+        }
+        let port = if host == authority {
+            80
+        } else {
+            parsed.port_u16().ok_or_else(invalid)?
+        };
+        let connect_addr = format!("{host}:{port}");
+        let mut networks = Vec::new();
+        let mut host_allowed = false;
+        for entry in list.split(',').map(str::trim) {
+            if let Ok(net) = entry.parse::<ipnet::IpNet>() {
+                networks.push(net);
+            } else if let Ok(ip) = entry.parse::<std::net::IpAddr>() {
+                networks.push(ip.into());
+            } else if valid_name(entry) {
+                host_allowed |= !is_ip && entry.eq_ignore_ascii_case(host);
+            } else {
+                return Err(invalid());
+            }
+        }
+        if !host_allowed && networks.is_empty() {
+            return Err(invalid());
+        }
 
         Ok(Self {
             service_label,
             host_header: authority.to_string(),
             connect_addr,
+            networks,
+            host_allowed,
             base_path,
             timeout: Duration::from_secs(DEFAULT_HTTP_TIMEOUT_SECS),
             max_response_bytes: MAX_HTTP_RESPONSE_BYTES,
@@ -128,9 +182,14 @@ impl HttpExternalProxy {
             .connect_addr
             .to_socket_addrs()
             .map_err(|err| self.adapter_err(format!("DNS/Adresse '{}': {err}", self.connect_addr)))?
-            .next()
+            .find(|addr| {
+                self.host_allowed || self.networks.iter().any(|net| net.contains(&addr.ip()))
+            })
             .ok_or_else(|| {
-                self.adapter_err(format!("Keine Socket-Adresse für '{}'", self.connect_addr))
+                self.adapter_err(format!(
+                    "Keine freigegebene Socket-Adresse für '{}'",
+                    self.connect_addr
+                ))
             })?;
 
         let mut stream = TcpStream::connect_timeout(&addr, self.timeout).map_err(|err| {
@@ -377,6 +436,26 @@ mod tests {
         CatalogSource, SealHashEntry, SealRetentionPolicy, SealSubmitRequest, TransparencySealPort,
     };
     use std::sync::Arc;
+
+    #[test]
+    fn limits_destinations() {
+        let proxy =
+            |list| HttpExternalProxy::with_allowlist("test", "http://shop.internal:80", list);
+        assert!(proxy("SHOP.internal").unwrap().host_allowed);
+        assert!(proxy("other.internal").is_err());
+        assert!(proxy("*.internal").is_err());
+        assert!(proxy("10.0.0.0/99").is_err());
+        let denied =
+            HttpExternalProxy::with_allowlist("test", "http://127.0.0.1:80", "10.0.0.0/8").unwrap();
+        assert!(
+            denied
+                .execute_http("GET", "/", &[], &[])
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("freigegebene")
+        );
+    }
 
     #[test]
     fn validates_base_url_and_rejects_direct_https_without_sidecar() {

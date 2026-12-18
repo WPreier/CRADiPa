@@ -26,7 +26,7 @@ use std::path::Path;
 pub const DEFAULT_EU_CORE_REGO: &str = include_str!("../../../policies/eu-core.rego");
 
 /// Version des eingebetteten EU-Basis-Regelpakets.
-pub const DEFAULT_POLICY_PACK_VERSION: &str = "eu-core-2026.12";
+pub const DEFAULT_POLICY_PACK_VERSION: &str = "eu-core-2026.12.1";
 
 /// Austauschbarer Policy-Adapter auf Basis von `regorus` (reines Rust OPA/Rego).
 #[derive(Debug, Clone)]
@@ -36,7 +36,7 @@ pub struct RegorusPolicyEngine {
 }
 
 impl RegorusPolicyEngine {
-    /// Erzeugt die Engine mit dem eingebetteten EU-Basis-Regelpaket (`eu-core-2026.12`).
+    /// Erzeugt die Engine mit dem eingebetteten EU-Basis-Regelpaket (`eu-core-2026.12.1`).
     #[must_use]
     pub fn with_default_eu_pack() -> Self {
         Self {
@@ -148,6 +148,21 @@ impl PolicyEvaluator for RegorusPolicyEngine {
         envelope: &ComplianceEnvelope,
         ctx: &EvaluationContext,
     ) -> Result<PolicyDecision, PortError> {
+        let date = time::macros::format_description!("[year]-[month]-[day]");
+        for value in [
+            Some(ctx.evaluation_date.as_str()),
+            envelope.cra_digital_security.support_period_end.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if value.len() != 10 || time::Date::parse(value, date).is_err() {
+                return Err(PortError::InvalidInput {
+                    port: "PolicyEvaluator",
+                    detail: "Ungültiges Prüf- oder Supportdatum (YYYY-MM-DD)".into(),
+                });
+            }
+        }
         let mut engine = regorus::Engine::new();
         for (path, source) in &self.rego_modules {
             engine
@@ -225,6 +240,12 @@ impl PolicyEvaluator for RegorusPolicyEngine {
     }
 }
 
+/// Heutiger UTC-Kalendertag für die Standardbewertung.
+#[must_use]
+pub fn today_utc() -> String {
+    time::OffsetDateTime::now_utc().date().to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,6 +253,89 @@ mod tests {
     fn load_vectors() -> Vec<ComplianceEnvelope> {
         let raw = include_str!("../../../fixtures/cce-v0.1-vectors.json");
         serde_json::from_str(raw).expect("Referenzvektoren müssen gültiges JSON sein")
+    }
+
+    #[test]
+    fn machinery_deadline_with_prospective_input() {
+        let mut engine = regorus::Engine::new();
+        engine
+            .add_policy("eu.rego".into(), DEFAULT_EU_CORE_REGO.into())
+            .unwrap();
+        for (day, evidence, expected) in [
+            ("2027-01-19", false, Some(TrafficLight::Yellow)),
+            ("2027-01-20", false, Some(TrafficLight::Red)),
+            ("2027-01-20", true, None),
+        ] {
+            let input = serde_json::json!({"context":{"evaluation_date":day},"envelope":{
+                "machinery_reg_2023_1230":{"applicable":true,"digital_manual_available":true,"ce_evidence_available":evidence}
+            }});
+            engine.set_input(regorus::Value::from_json_str(&input.to_string()).unwrap());
+            let result = engine
+                .eval_rule("data.cradipa.eu.core.findings".into())
+                .unwrap();
+            let findings: Vec<PolicyFinding> =
+                serde_json::from_str(&result.to_json_str().unwrap()).unwrap();
+            assert_eq!(
+                findings
+                    .into_iter()
+                    .find(|f| f.rule_id == "MACH-2027-01")
+                    .map(|f| f.severity),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn checks_deadlines_and_support() {
+        use cradipa_schema::{CraCategory, EsprScope};
+        let engine = RegorusPolicyEngine::with_default_eu_pack();
+        let context = |day: &str| EvaluationContext {
+            target_countries: vec![],
+            evaluation_date: day.into(),
+        };
+        let check = |env: &ComplianceEnvelope, day: &str, rule: &str| {
+            engine
+                .evaluate(env, &context(day))
+                .unwrap()
+                .findings
+                .into_iter()
+                .find(|f| f.rule_id == rule)
+                .map(|f| f.severity)
+        };
+        let mut env = load_vectors().remove(1);
+        env.dpp_physical_circularity.espr_scope = EsprScope::BatteryMandatory202702;
+        for rule in ["BAT-2027-01", "BAT-2027-02"] {
+            assert_eq!(check(&env, "2027-02-17", rule), Some(TrafficLight::Yellow));
+            assert_eq!(check(&env, "2027-02-18", rule), Some(TrafficLight::Red));
+        }
+        let mut env = load_vectors().remove(3);
+        for class in [
+            CraCategory::ImportantClass1,
+            CraCategory::ImportantClass2,
+            CraCategory::Critical,
+        ] {
+            env.cra_digital_security.category = class;
+            assert_eq!(
+                check(&env, "2027-12-10", "CRA-002"),
+                Some(TrafficLight::Yellow)
+            );
+            assert_eq!(
+                check(&env, "2027-12-11", "CRA-002"),
+                Some(TrafficLight::Red)
+            );
+        }
+        env.cra_digital_security.support_period_end = Some("2028-02-29".into());
+        assert_eq!(check(&env, "2028-02-29", "CRA-003"), None);
+        assert_eq!(
+            check(&env, "2028-03-01", "CRA-003"),
+            Some(TrafficLight::Red)
+        );
+        env.cra_digital_security.support_period_end = None;
+        assert_eq!(
+            check(&env, "2028-03-01", "CRA-003"),
+            Some(TrafficLight::Red)
+        );
+        assert!(engine.evaluate(&env, &context("2027-02-29")).is_err());
     }
 
     #[test]
@@ -243,18 +347,18 @@ mod tests {
             evaluation_date: "2027-02-18".to_string(),
         };
 
-        // Vektor 0: DeLOCK passives Kabel (DE, kein CRA, keine Batterie, Verpackung gepflegt) -> GREEN
+        // Vektor 0: DeLOCK passives Kabel (DE, kein CRA, keine Batterie, Verpackung gepflegt) -> YELLOW (Tier 3)
         let d0 = engine.evaluate(&vectors[0], &ctx_de_at).unwrap();
         assert_eq!(
             d0.overall,
-            TrafficLight::Green,
+            TrafficLight::Yellow,
             "Vektor 0 findings: {:?}",
             d0.findings
         );
 
-        // Vektor 1: Logitech MX Master 3S -> YELLOW wegen BAT-2027-01 (Art. 11 Akku nicht entnehmbar)
+        // Vektor 1: Logitech MX Master 3S -> RED wegen BAT-2027-01 (Art. 11 Akku nicht entnehmbar)
         let d1 = engine.evaluate(&vectors[1], &ctx_de_at).unwrap();
-        assert_eq!(d1.overall, TrafficLight::Yellow);
+        assert_eq!(d1.overall, TrafficLight::Red);
         assert!(d1.findings.iter().any(|f| f.rule_id == "BAT-2027-01"));
 
         // Vektor 2: AVM FRITZ!Box 7690 -> YELLOW wegen CRA-002 (Annex III Class I Hinweis)

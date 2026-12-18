@@ -117,7 +117,8 @@ fn build_seal_anchor_from_env() -> Result<Arc<dyn TransparencySealPort>, String>
         return Ok(Arc::new(NoOpSealAnchor::new()));
     }
     let proxy = Arc::new(
-        HttpExternalProxy::new("ppc-sealservice-http", &url).map_err(|err| err.to_string())?,
+        HttpExternalProxy::with_allowlist("ppc-sealservice-http", &url, &proxy_allowlist()?)
+            .map_err(|err| err.to_string())?,
     );
     let creds = match env::var("CRADIPA_SEAL_SECRET_HEX") {
         Ok(hex) if !hex.trim().is_empty() => {
@@ -139,7 +140,8 @@ fn build_ppcshop_catalog_from_env() -> Result<Option<Arc<PpcShopCatalogSource>>,
         return Ok(None);
     }
     let proxy = Arc::new(
-        HttpExternalProxy::new("ppcshop-katalog-http", &url).map_err(|err| err.to_string())?,
+        HttpExternalProxy::with_allowlist("ppcshop-katalog-http", &url, &proxy_allowlist()?)
+            .map_err(|err| err.to_string())?,
     );
     let creds = match env::var("CRADIPA_PPCSHOP_SECRET_HEX") {
         Ok(hex) if !hex.trim().is_empty() => {
@@ -151,6 +153,14 @@ fn build_ppcshop_catalog_from_env() -> Result<Option<Arc<PpcShopCatalogSource>>,
     };
     println!("Live PPCShop-Katalog-Adapter aktiv für '{url}' (POST /api/v1/sync/ppcshop)");
     Ok(Some(Arc::new(PpcShopCatalogSource::new(proxy, creds))))
+}
+
+fn proxy_allowlist() -> Result<String, String> {
+    match std::env::var("CRADIPA_PROXY_ALLOWLIST") {
+        Ok(value) => Ok(value),
+        Err(std::env::VarError::NotPresent) => Ok("127.0.0.1,::1".into()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 #[tokio::main]

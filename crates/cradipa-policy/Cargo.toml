@@ -9,6 +9,7 @@ publish.workspace = true
 description = "Austauschbare PolicyEvaluator-Implementierung auf Basis von regorus (reines Rust OPA/Rego)"
 
 [dependencies]
+time = { version = "0.3", features = ["parsing", "macros"] }
 cradipa-ports = { path = "../cradipa-ports" }
 cradipa-schema = { path = "../cradipa-schema" }
 regorus = { workspace = true }

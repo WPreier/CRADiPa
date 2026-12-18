@@ -4,7 +4,7 @@
 #
 # Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
 #
-# Versioniertes EU-Basis-Regelpaket (eu-core-2026.12) für CRA, BatterieVO (Feb 2027),
+# Versioniertes EU-Basis-Regelpaket (eu-core-2026.12.1) für CRA, BatterieVO (Feb 2027),
 # ESPR/DPP, WEEE, PPWR (DE/AT/FR/IT/ES/NL/BE/PL/SE/DK/GR) und GPSR.
 
 package cradipa.eu.core
@@ -39,15 +39,38 @@ findings contains {
 	input.envelope.cra_digital_security.vex_status.active_exploited_cves > 0
 }
 
-# CRA-002: Annex III Class I Warnhinweis (Router, Switch, Kamera, Smart-Lock)
+severity_on(date) := "red" if {
+	input.context.evaluation_date >= date
+} else := "yellow"
+
+cra_classes := {
+	"important_class_1": "Annex III Klasse I",
+	"important_class_2": "Annex III Klasse II",
+	"critical": "Annex IV kritisch",
+}
+
+# CRA-002: Prüfbedarf nach Risikokategorie
 findings contains {
 	"rule_id": "CRA-002",
 	"regulation": "CRA",
-	"severity": "yellow",
-	"message": "CRA Annex III Class I (Important Product): Verschärfte Konformitätsbewertung (harmonisierte Norm oder benannte Stelle) vor 11.12.2027 verifizieren.",
+	"severity": severity_on("2027-12-11"),
+	"message": sprintf("CRA %s: Konformitätsbewertung prüfen.", [designation]),
 } if {
 	input.envelope.cra_digital_security.applicable == true
-	input.envelope.cra_digital_security.category == "important_class_1"
+	designation := cra_classes[input.envelope.cra_digital_security.category]
+}
+
+own_brand_gap if {
+	input.envelope.cra_digital_security.sbom_commitment == null
+}
+
+own_brand_gap if {
+	end := input.envelope.cra_digital_security.support_period_end
+	end == null
+}
+
+own_brand_gap if {
+	input.envelope.cra_digital_security.support_period_end < input.context.evaluation_date
 }
 
 # CRA-003: Eigenmarke / Quasi-Hersteller (CRA Art. 21) ohne SBOM-Commitment
@@ -59,7 +82,7 @@ findings contains {
 } if {
 	input.envelope.cra_digital_security.applicable == true
 	input.envelope.product_identity.shop_role == "manufacturer_own_brand"
-	input.envelope.cra_digital_security.sbom_commitment == null
+	own_brand_gap
 }
 
 # CRA-004: Fehlende CE-Kennzeichnung bei CRA-Produkt
@@ -73,11 +96,24 @@ findings contains {
 	input.envelope.cra_digital_security.ce_marked != true
 }
 
+# CCE v0.2: nur bei expliziter Anwendbarkeit auswerten.
+findings contains {
+	"rule_id": "MACH-2027-01",
+	"regulation": "MACHINERY",
+	"severity": severity_on("2027-01-20"),
+	"message": "Digitale Betriebsanleitung und CE-Nachweis prüfen.",
+} if {
+	m := input.envelope.machinery_reg_2023_1230
+	m.applicable == true
+	some field in {"digital_manual_available", "ce_evidence_available"}
+	object.get(m, field, false) != true
+}
+
 # BAT-2027-01: Batterieverordnung (EU 2023/1542) Art. 11 Austauschbarkeit ab 18.02.2027
 findings contains {
 	"rule_id": "BAT-2027-01",
 	"regulation": "BATTERY",
-	"severity": "yellow",
+	"severity": severity_on("2027-02-18"),
 	"message": "EU-BatterieVO Art. 11 (Stichtag 18.02.2027): Tragbare Batterie nicht als leicht entnehmbar markiert – Hersteller-Nachweis bzw. Ausnahme prüfen.",
 } if {
 	input.envelope.dpp_physical_circularity.battery_regulation.contains_battery == true
@@ -89,7 +125,7 @@ findings contains {
 findings contains {
 	"rule_id": "BAT-2027-02",
 	"regulation": "DPP/BATTERY",
-	"severity": "yellow",
+	"severity": severity_on("2027-02-18"),
 	"message": "Batterie-DPP-Pflichtbereich erkannt, aber noch keine battery_passport_uri / EU-DPP-Registry-UID hinterlegt.",
 } if {
 	input.envelope.dpp_physical_circularity.espr_scope == "battery_mandatory_2027_02"
@@ -218,12 +254,12 @@ findings contains {
 	not country in input.envelope.dpp_physical_circularity.weee_registered_countries
 }
 
-# TRUST-001: Ungeprüfter Entwurf (Tier 0) darf niemals GRÜN sein (Risiko R-07)
+# TRUST-001: Entwurf oder Community-Nachweis ohne Freigabe darf niemals GRÜN sein (Risiko R-07)
 findings contains {
 	"rule_id": "TRUST-001",
 	"regulation": "TRUST",
 	"severity": "yellow",
-	"message": "Ungeprüfter Entwurf (Tier 0 / KI-Vorlage): Menschliche Prüfung und Freigabe durch den Shopbetreiber erforderlich.",
+	"message": "Ungeprüfter Entwurf (Tier 0 oder Tier 3): Menschliche Prüfung und Freigabe durch den Shopbetreiber erforderlich.",
 } if {
-	input.envelope.trust_and_proofs.trust_tier == "tier_0_unverified_draft"
+	input.envelope.trust_and_proofs.trust_tier in {"tier_0_unverified_draft", "tier_3_community_verified"}
 }

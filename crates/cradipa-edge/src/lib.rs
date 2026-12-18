@@ -417,7 +417,7 @@ fn default_lang() -> String {
     "de".to_string()
 }
 fn default_eval_date() -> String {
-    "2027-02-18".to_string()
+    cradipa_policy::today_utc()
 }
 
 async fn handle_get_private_product(
@@ -802,14 +802,33 @@ fn default_zk_timestamp() -> String {
     "2026-12-09T00:00:00Z".to_string()
 }
 
+static PROOFS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+static SYNC: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+fn reserve(
+    slots: &'static tokio::sync::Semaphore,
+) -> Result<tokio::sync::SemaphorePermit<'static>, (StatusCode, Json<Value>)> {
+    slots.try_acquire().map_err(|_| {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error":"Kapazität ausgelastet"})),
+        )
+    })
+}
+
 async fn handle_zk_prove_sbom_vex(
     State(svc): State<EdgeServices>,
     Json(req): Json<ZkProveSbomVexRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let proof = svc
-        .zk_prover
-        .prove_sbom_vex(&req.witness, &req.created_at_utc)
-        .map_err(bad_request_err)?;
+    let permit = reserve(&PROOFS)?;
+    let proof = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        svc.zk_prover
+            .prove_sbom_vex(&req.witness, &req.created_at_utc)
+    })
+    .await
+    .map_err(internal_err)?
+    .map_err(bad_request_err)?;
     Ok(Json(serde_json::to_value(proof).map_err(internal_err)?))
 }
 
@@ -817,10 +836,15 @@ async fn handle_zk_prove_ppwr_batch(
     State(svc): State<EdgeServices>,
     Json(req): Json<ZkProvePpwrBatchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let proof = svc
-        .zk_prover
-        .prove_ppwr_batch(&req.witness, &req.created_at_utc)
-        .map_err(bad_request_err)?;
+    let permit = reserve(&PROOFS)?;
+    let proof = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        svc.zk_prover
+            .prove_ppwr_batch(&req.witness, &req.created_at_utc)
+    })
+    .await
+    .map_err(internal_err)?
+    .map_err(bad_request_err)?;
     Ok(Json(serde_json::to_value(proof).map_err(internal_err)?))
 }
 
@@ -952,9 +976,10 @@ async fn handle_sync_ppcshop(
             })),
         ));
     };
-    let (envelopes, etag) = tokio::task::spawn_blocking(move || {
+    let permit = reserve(&SYNC)?;
+    let (envelopes, etag, _permit) = tokio::task::spawn_blocking(move || {
         let envs = catalog.fetch_envelopes()?;
-        Ok::<_, cradipa_ports::PortError>((envs, catalog.last_etag()))
+        Ok::<_, cradipa_ports::PortError>((envs, catalog.last_etag(), permit))
     })
     .await
     .map_err(internal_err)?
@@ -1369,6 +1394,18 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
             draft_json["deadline_early_warning_24h_utc"],
             json!("2026-12-09T23:00:00Z")
         );
+    }
+
+    #[tokio::test]
+    async fn rejects_overload_and_releases_capacity() {
+        static LIMIT: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = reserve(&LIMIT).unwrap();
+        assert_eq!(
+            reserve(&LIMIT).unwrap_err().0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        drop(permit);
+        assert!(reserve(&LIMIT).is_ok());
     }
 
     #[tokio::test]
