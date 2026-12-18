@@ -9,6 +9,14 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.12.0] - 2026-12-18
+
+- Regelpaket `eu-core-2026.12.1` prüft Tier 0 und 3, CRA-Klassen I, II und Critical sowie das Support-Ende bei Eigenmarken. Der letzte Supporttag zählt noch. Fehlende SBOM oder fehlender bzw. abgelaufener Support bleiben rot.
+- Edge und MCP verwenden standardmäßig den UTC-Tag. Ungültige Kalenderdaten werden abgewiesen. Die Batteriehinweise werden ab 18.02.2027 rot, CRA-002 ab 11.12.2027. Rot bedeutet Prüfbedarf und ist keine automatische rechtliche Entscheidung.
+- MACH-2027-01 ist ab 20.01.2027 rot, zuvor gelb. Nur mit simuliertem Rego-Input getestet. CCE v0.1 transportiert weder Maschinendaten noch menschliche Freigaben.
+- HTTP-Ziele über `CRADIPA_PROXY_ALLOWLIST` freigeben (siehe README). Pro Prozess maximal zwei parallele Beweise und ein PPCShop-Sync, sonst HTTP 429. Pro SD-01-Verifier maximal 8192 aktive Nonces. Bei voller Kapazität werden neue Anfragen abgewiesen.
+- CycloneDX-Inventar mit 140 Komponenten neu erzeugt.
+
 ## [0.11.0] - 2026-12-10
 
 ### Hinzugefügt & Gehärtet (Live-HTTP-Proxy-Verdrahtung & WP 4.2 Supply-Chain-/Fuzzing-Härtung)

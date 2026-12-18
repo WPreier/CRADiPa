@@ -464,12 +464,15 @@ impl Sd01HmacVerifier {
             .lock()
             .map_err(|_| Sd01AuthError::InternalError("Nonce-Cache Mutex poisoned".to_string()))?;
         cache.retain(|_, seen_at| now_unix_secs.abs_diff(*seen_at) <= max_skew);
-        if cache
-            .insert((client_id.to_string(), nonce.to_string()), now_unix_secs)
-            .is_some()
-        {
+        let key = (client_id.to_owned(), nonce.to_owned());
+        if cache.contains_key(&key) {
             return Err(Sd01AuthError::NonceReplayed);
         }
+        if cache.len() >= 8192 {
+            return Err(Sd01AuthError::InternalError("Nonce-Cache voll".into()));
+        }
+        // Keep the nonce for the full validity window of the signed timestamp.
+        cache.insert(key, ts);
         Ok(client_id.to_string())
     }
 }
@@ -541,6 +544,28 @@ mod tests {
                 .unwrap_err(),
             Sd01AuthError::InvalidCredentials
         );
+
+        {
+            let mut cache = verifier.seen_nonces.lock().unwrap();
+            for i in 0..8192 {
+                cache.insert(("ppcshop".into(), i.to_string()), 1000);
+            }
+        }
+        assert!(matches!(
+            verifier.verify_request(
+                "POST",
+                "/api/v1/epr/record",
+                &headers.client,
+                &headers.time,
+                &headers.nonce,
+                &headers.signature,
+                b"{}",
+                1050
+            ),
+            Err(Sd01AuthError::InternalError(_))
+        ));
+        assert_eq!(verifier.seen_nonces.lock().unwrap().len(), 8192);
+        verifier.seen_nonces.lock().unwrap().clear();
 
         // Gültig im Zeitfenster
         let ok = verifier.verify_request(

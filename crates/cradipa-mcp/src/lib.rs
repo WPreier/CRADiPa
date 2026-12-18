@@ -155,7 +155,7 @@ impl McpRouter {
 
         let ctx: EvaluationContext =
             serde_json::from_value(args.get("context").cloned().unwrap_or_else(
-                || json!({ "target_countries": ["DE", "AT"], "evaluation_date": "2027-02-18" }),
+                || json!({ "target_countries": ["DE", "AT"], "evaluation_date": cradipa_policy::today_utc() }),
             ))
             .map_err(|err| format!("Ungültiger EvaluationContext: {err}"))?;
 

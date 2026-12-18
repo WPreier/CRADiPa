@@ -7,6 +7,8 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa – Föderierte EU-Compliance-Infrastruktur (CRA + DPP + PPWR)
 
+> **v0.12.0 · Migration** Für PPCShop und Siegelservice erlaubt der HTTP-Proxy standardmäßig nur 127.0.0.1 und ::1. Die Variable `CRADIPA_PROXY_ALLOWLIST` ersetzt diese Liste. Beispiel für das interne Netz und einen lokalen Sidecar → `127.0.0.1,::1,shop.internal,10.42.0.0/24`. Nur vertrauenswürdige DNS-Namen zulassen. Ein exakter Name erlaubt alle seine Zieladressen. Bei IP- und CIDR-Einträgen wird die aufgelöste Adresse direkt vor dem Verbindungsaufbau geprüft.
+
 > **Lizenz:** Apache 2.0 · **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)  
 > **Sprache:** Rust (Kern, Ports, Policy, MCP, Edge, Föderation, WASM) + Browser-JS/TS (nur Storefront-Widget & Web-UI)  
 > **Planungs- & Architektur-Repository:** `WPreier/CRADiPa-Plan` (Privat – enthält Stufenplan, regulatorische Dossiers, ADRs, Gate-Reviews & Error-Log)
@@ -29,7 +31,7 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.11.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.12.0)
 ├── SECURITY.md                       # CRA-Sicherheitsrichtlinie & Responsible Disclosure (ENISA SRP 24h/72h/14d)
 ├── deny.toml                         # WP 4.2 Supply-Chain-Policy (cargo-deny: Lizenzen, Advisories, Quellen)
 ├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
@@ -53,7 +55,7 @@ CRADiPa/
 ├── integrations/
 │   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
 ├── sbom/
-│   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 133 Komponenten)
+│   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 140 Komponenten)
 ├── docs/
 │   ├── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
 │   └── security/                     # Versionierte Sicherheits- & Prüfprotokolle (sicherheitsprotokoll-v0.11.0.md)

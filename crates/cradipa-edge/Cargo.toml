@@ -13,6 +13,7 @@ default = []
 sqlite = ["cradipa-vault/sqlite"]
 
 [dependencies]
+ipnet = "2"
 axum = { workspace = true }
 cradipa-connectors = { path = "../cradipa-connectors" }
 cradipa-crypto = { path = "../cradipa-crypto" }
