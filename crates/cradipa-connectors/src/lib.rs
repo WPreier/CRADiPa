@@ -262,6 +262,13 @@ fn map_csv_row(
             verifiable_credential_jwt: None,
             zk_proof_ref: None,
         },
+        human_approval: None,
+        empco_consumer_info: None,
+        data_act_iot: None,
+        machinery_reg_2023_1230: None,
+        ai_act_scope: None,
+        battery_due_diligence_2027_08: None,
+        red_da_en18031_compliant: None,
     })
 }
 
@@ -825,6 +832,13 @@ fn build_draft_envelope(
             verifiable_credential_jwt: None,
             zk_proof_ref: None,
         },
+        human_approval: None,
+        empco_consumer_info: None,
+        data_act_iot: None,
+        machinery_reg_2023_1230: None,
+        ai_act_scope: None,
+        battery_due_diligence_2027_08: None,
+        red_da_en18031_compliant: None,
     })
 }
 

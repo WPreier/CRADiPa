@@ -47,7 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// Kanonischer Verifiable-Credential-Typ (SD-JWT VC `vct`) für CRADiPa-Attestate.
 pub const CRADIPA_VCT_V01: &str = "https://cradipa.eu/credentials/compliance-attestation/v0.1";
@@ -395,6 +395,227 @@ impl AttestationVerifier for SdJwtVerifier {
             sbom_merkle_root: payload.sbom_merkle_root,
             packaging_merkle_root: payload.packaging_merkle_root,
         })
+    }
+}
+
+/// Berechnet die stabile SHA-256-Attestat-ID (Hex, 64 Zeichen) über den signierten JWS-Kern
+/// (`header.payload.signature` vor dem ersten `~`), sodass der Widerruf eines SD-JWT
+/// automatisch auch alle abgeleiteten selektiven Präsentationen erfasst.
+pub fn attestation_id_sha256(sd_jwt_token: &str) -> Result<String, PortError> {
+    let trimmed = sd_jwt_token.trim();
+    if trimmed.is_empty() {
+        return Err(invalid_verify("Leeres SD-JWT-Attestat".to_string()));
+    }
+    let jws_core = trimmed.split('~').next().unwrap_or(trimmed);
+    if jws_core.split('.').count() != 3 {
+        return Err(invalid_verify(
+            "Ungültiges JWS-Format zur Bestimmung der Attestat-ID".to_string(),
+        ));
+    }
+    let digest = Sha256::digest(jws_core.as_bytes());
+    Ok(merkle::to_hex(&digest))
+}
+
+/// Einzelner Widerrufseintrag in einer [`RevocationStatusList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevocationEntry {
+    /// Zeitpunkt des Widerrufs (UTC, RFC 3339).
+    pub revoked_at_utc: String,
+    /// Begründung des Widerrufs (z. B. Rückruf, KEV, Schlüsselkompromittierung).
+    pub reason: String,
+}
+
+/// Serialisierbarer Schnappschuss einer kompakten Widerrufs-Statusliste (W3C-StatusList-kompatibel).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevocationStatusListSnapshot {
+    /// Spezifikationskennung.
+    pub spec: String,
+    /// Gesamtanzahl widerrufener Attestate.
+    pub revoked_count: usize,
+    /// Map von Attestat-SHA-256 (Hex) -> Widerrufseintrag.
+    pub entries: BTreeMap<String, RevocationEntry>,
+}
+
+/// Thread-sichere Widerrufs-Statusliste für SD-JWT-Attestate (ADR-0018 P2).
+#[derive(Debug, Default)]
+pub struct RevocationStatusList {
+    entries: RwLock<BTreeMap<String, RevocationEntry>>,
+}
+
+impl RevocationStatusList {
+    /// Erzeugt eine neue leere Widerrufsliste.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Widerruft ein Attestat anhand seiner 64-Zeichen-SHA-256-ID oder direkt anhand des SD-JWT-Tokens.
+    pub fn revoke(
+        &self,
+        token_or_id: &str,
+        reason: impl Into<String>,
+        revoked_at_utc: impl Into<String>,
+    ) -> Result<String, PortError> {
+        let trimmed = token_or_id.trim();
+        let id = if is_valid_sha256_hex(trimmed) {
+            trimmed.to_ascii_lowercase()
+        } else {
+            attestation_id_sha256(trimmed)?
+        };
+        let reason_str = reason.into();
+        if reason_str.trim().is_empty() {
+            return Err(PortError::InvalidInput {
+                port: "RevocationStatusList",
+                detail: "Widerrufsgrund (reason) darf nicht leer sein".to_string(),
+            });
+        }
+        let mut guard = self
+            .entries
+            .write()
+            .map_err(|_| PortError::AdapterFailure {
+                adapter: "revocation-status-list".to_string(),
+                detail: "RwLock poisoned".to_string(),
+            })?;
+        guard.insert(
+            id.clone(),
+            RevocationEntry {
+                revoked_at_utc: revoked_at_utc.into(),
+                reason: reason_str,
+            },
+        );
+        Ok(id)
+    }
+
+    /// Prüft, ob eine Attestat-ID (Hex) oder ein SD-JWT-Token widerrufen wurde.
+    #[must_use]
+    pub fn is_revoked(&self, token_or_id: &str) -> bool {
+        let trimmed = token_or_id.trim();
+        let id = if is_valid_sha256_hex(trimmed) {
+            trimmed.to_ascii_lowercase()
+        } else if let Ok(derived) = attestation_id_sha256(trimmed) {
+            derived
+        } else {
+            return false;
+        };
+        self.entries
+            .read()
+            .is_ok_and(|guard| guard.contains_key(&id))
+    }
+
+    /// Liefert die Anzahl der aktuell widerrufenen Attestate.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.entries.read().map_or(0, |g| g.len())
+    }
+
+    /// Erzeugt einen unveränderlichen JSON-fähigen Schnappschuss der Widerrufsliste.
+    #[must_use]
+    pub fn snapshot(&self) -> RevocationStatusListSnapshot {
+        let entries = self
+            .entries
+            .read()
+            .map_or_else(|_| BTreeMap::new(), |g| g.clone());
+        RevocationStatusListSnapshot {
+            spec: "cradipa-status-list-v1".to_string(),
+            revoked_count: entries.len(),
+            entries,
+        }
+    }
+}
+
+/// Multi-Key-Verifier für nahtlose Ed25519-Schlüsselrotation (aktiver Schlüssel + Grace-Period-Schlüssel)
+/// sowie optionale Widerrufsprüfung über [`RevocationStatusList`].
+#[derive(Clone)]
+pub struct Ed25519KeyRingVerifier {
+    keys: BTreeMap<String, VerifyingKey>,
+    revocations: Option<Arc<RevocationStatusList>>,
+}
+
+impl Ed25519KeyRingVerifier {
+    /// Erstellt einen KeyRing-Verifier mit dem aktuellen aktiven Verifikationsschlüssel.
+    #[must_use]
+    pub fn new(active_key: VerifyingKey) -> Self {
+        let mut keys = BTreeMap::new();
+        keys.insert(merkle::to_hex(active_key.as_bytes()), active_key);
+        Self {
+            keys,
+            revocations: None,
+        }
+    }
+
+    /// Fügt einen weiteren zulässigen Schlüssel (z. B. Vorgängerschlüssel in der Grace-Period) hinzu.
+    #[must_use]
+    pub fn with_additional_key(mut self, key: VerifyingKey) -> Self {
+        self.keys.insert(merkle::to_hex(key.as_bytes()), key);
+        self
+    }
+
+    /// Fügt einen weiteren zulässigen Schlüssel als 64-Zeichen-Hex-Public-Key hinzu.
+    pub fn with_additional_key_hex(mut self, hex: &str) -> Result<Self, PortError> {
+        let bytes = merkle::from_hex_32(hex.trim()).ok_or_else(|| PortError::InvalidInput {
+            port: "AttestationVerifier",
+            detail: format!("Ungültiger 64-Zeichen-Hex-Public-Key im KeyRing: '{hex}'"),
+        })?;
+        let key = VerifyingKey::from_bytes(&bytes).map_err(|err| PortError::InvalidInput {
+            port: "AttestationVerifier",
+            detail: format!("Ungültiger Ed25519-Public-Key im KeyRing: {err}"),
+        })?;
+        self.keys.insert(merkle::to_hex(key.as_bytes()), key);
+        Ok(self)
+    }
+
+    /// Verbindet den KeyRing-Verifier mit einer [`RevocationStatusList`].
+    #[must_use]
+    pub fn with_revocations(mut self, revocations: Arc<RevocationStatusList>) -> Self {
+        self.revocations = Some(revocations);
+        self
+    }
+
+    /// Liefert die Anzahl der im KeyRing registrierten öffentlichen Schlüssel.
+    #[must_use]
+    pub fn key_count(&self) -> usize {
+        self.keys.len()
+    }
+}
+
+impl AttestationVerifier for Ed25519KeyRingVerifier {
+    fn backend_id(&self) -> &'static str {
+        "sd-jwt-ed25519-keyring"
+    }
+
+    fn verify_attestation(&self, token: &str) -> Result<VerifiedAttestation, PortError> {
+        let jws_part = token
+            .split('~')
+            .next()
+            .ok_or_else(|| invalid_verify("Leeres SD-JWT".to_string()))?;
+        let header_b64 = jws_part
+            .split('.')
+            .next()
+            .ok_or_else(|| invalid_verify("JWS-Header fehlt".to_string()))?;
+        let header_bytes = URL_SAFE_NO_PAD
+            .decode(header_b64)
+            .map_err(|e| invalid_verify(format!("Header Base64-Fehler: {e}")))?;
+        let header: JwtHeader = serde_json::from_slice(&header_bytes)
+            .map_err(|e| invalid_verify(format!("Header JSON-Fehler: {e}")))?;
+
+        let key = self.keys.get(&header.kid).ok_or_else(|| {
+            invalid_verify(format!(
+                "Signierschlüssel (kid='{}') ist nicht im aktiven oder Grace-Period-KeyRing",
+                header.kid
+            ))
+        })?;
+
+        if let Some(ref revocations) = self.revocations
+            && revocations.is_revoked(token)
+        {
+            return Err(invalid_verify(
+                "Attestat wurde widerrufen (RevocationStatusList)".to_string(),
+            ));
+        }
+
+        let mut verified = SdJwtVerifier::from_verifying_key(*key).verify_attestation(token)?;
+        verified.verifier_backend = self.backend_id().to_string();
+        Ok(verified)
     }
 }
 
@@ -841,5 +1062,51 @@ mod tests {
                 .verify_attestation(&truncated_sig)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn keyring_supports_grace_period_rotation_and_enforces_revocation_across_presentations() {
+        let old_key = Ed25519IssuerKey::from_seed([10u8; 32], Some("did:web:shop.eu".to_string()));
+        let new_key = Ed25519IssuerKey::from_seed([20u8; 32], Some("did:web:shop.eu".to_string()));
+        let unknown_key =
+            Ed25519IssuerKey::from_seed([30u8; 32], Some("did:web:evil.eu".to_string()));
+
+        let old_token = SdJwtAttestationEngine::new(old_key.clone())
+            .issue_public_attestation(&sample_envelope(), &sample_decision(), None)
+            .unwrap();
+        let new_token = SdJwtAttestationEngine::new(new_key.clone())
+            .issue_public_attestation(&sample_envelope(), &sample_decision(), None)
+            .unwrap();
+        let unknown_token = SdJwtAttestationEngine::new(unknown_key)
+            .issue_public_attestation(&sample_envelope(), &sample_decision(), None)
+            .unwrap();
+
+        let revocations = Arc::new(RevocationStatusList::new());
+        let keyring = Ed25519KeyRingVerifier::new(new_key.verifying_key())
+            .with_additional_key_hex(&old_key.public_key_hex())
+            .unwrap()
+            .with_revocations(Arc::clone(&revocations));
+        assert_eq!(keyring.key_count(), 2);
+
+        // Sowohl neuer als auch alter Grace-Period-Schlüssel werden akzeptiert
+        assert!(keyring.verify_attestation(&new_token).unwrap().valid);
+        assert!(keyring.verify_attestation(&old_token).unwrap().valid);
+        // Unbekannter Schlüssel wird abgelehnt
+        assert!(keyring.verify_attestation(&unknown_token).is_err());
+
+        // Widerruf des alten Tokens sperrt auch abgeleitete Minimal-Präsentationen
+        let minimized_old = present_sd_jwt(&old_token, &["ce_marked"]).unwrap();
+        assert!(keyring.verify_attestation(&minimized_old).unwrap().valid);
+        revocations
+            .revoke(
+                &old_token,
+                "Schlüsselrotation abgeschlossen",
+                "2027-01-15T00:00:00Z",
+            )
+            .unwrap();
+        assert!(keyring.verify_attestation(&old_token).is_err());
+        assert!(keyring.verify_attestation(&minimized_old).is_err());
+        // Neues Token bleibt gültig
+        assert!(keyring.verify_attestation(&new_token).unwrap().valid);
     }
 }

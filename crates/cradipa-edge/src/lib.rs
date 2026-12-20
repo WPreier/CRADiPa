@@ -37,23 +37,29 @@ use cradipa_connectors::{
 };
 use cradipa_crypto::{
     HEADER_CLIENT, HEADER_IDEMPOTENCY_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIME,
-    Sd01HmacVerifier, current_unix_secs, verify_sd_jwt_with_trust_anchor,
+    RevocationStatusList, Sd01HmacVerifier, current_unix_secs, verify_sd_jwt_with_trust_anchor,
 };
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_monitor::scan_vault_against_feeds;
 use cradipa_ports::{
-    AdvisoryFeedSource, AlertKind, AttestationPort, AttestationVerifier, CarrierFormat,
-    CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort, EnisaReportStage,
-    EprShipmentRecord, EvaluationContext, IncidentReportExporter, PackagingCompliancePort,
-    PolicyEvaluator, PpwrBatchProofWitness, PublicCraSummary, PublicDppSummary, PublicGpsrSummary,
-    PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness, SealSubmitRequest,
-    SecurityOrSafetyAlert, TransparencySealPort, TrustAnchorResolverPort, ZkProofEnvelope,
-    ZkProverPort, ZkVerifierPort,
+    AdvisoryFeedSource, AlertKind, AttestationPort, AttestationVerifier, AuditLogEntry,
+    CarrierFormat, CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort,
+    EnisaReportStage, EprShipmentRecord, EvaluationContext, IncidentReportExporter,
+    PackagingCompliancePort, PolicyEvaluator, PpwrBatchProofWitness, PublicCraSummary,
+    PublicDppSummary, PublicGpsrSummary, PublicPassportDto, PublicPpwrSummary, SbomVexProofWitness,
+    SealSubmitRequest, SecurityOrSafetyAlert, TrafficLight, TransparencySealPort,
+    TrustAnchorResolverPort, ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
 };
-use cradipa_schema::{CCE_VERSION, ComplianceEnvelope, DimensionsMm, gtin};
+use cradipa_ppwr::{LucidDeExporter, exporter_for_country, ppwr_art45_ar_warning};
+use cradipa_schema::{CCE_VERSION, ComplianceEnvelope, DimensionsMm, HumanApprovalRecord, gtin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
+use std::fs;
+use std::path::Path as FsPath;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tower_http::cors::CorsLayer;
 
 /// Maximale Anfragegröße für SD-01 HMAC-signierte private Endpunkte (2 MiB).
@@ -115,6 +121,21 @@ pub fn validate_startup_security(cfg: &EdgeSecurityConfig) -> Result<(), String>
     Ok(())
 }
 
+/// Laufzeit-Metriken für den OpenMetrics-/Prometheus-Endpunkt `GET /metrics` (ADR-0018 P2).
+#[derive(Debug, Default)]
+pub struct EdgeMetrics {
+    /// Gesamtzahl bearbeiteter HTTP-Anfragen.
+    pub requests_total: AtomicU64,
+    /// Anzahl abgewiesener Authentifizierungsversuche (SD-01 HMAC / Shopify).
+    pub auth_failures_total: AtomicU64,
+    /// Anzahl dokumentierter Human-Approval-Freigaben.
+    pub approvals_total: AtomicU64,
+    /// Anzahl widerrufener Attestate.
+    pub revocations_total: AtomicU64,
+    /// Anzahl erzeugter nationaler EPR-Exporte.
+    pub epr_exports_total: AtomicU64,
+}
+
 /// Abhängigkeits-Container für alle strikt austauschbaren Port-Adapter (ADR-0008).
 #[derive(Clone)]
 pub struct EdgeServices {
@@ -130,8 +151,10 @@ pub struct EdgeServices {
     pub registry: Arc<dyn DppRegistryPort>,
     /// Austauschbarer Attestierungs-Aussteller (Stufe 1 SD-JWT/Ed25519, künftig BBS+/zkVM/EUBW).
     pub attestation_issuer: Arc<dyn AttestationPort>,
-    /// Austauschbarer Attestierungs-Verifier.
+    /// Austauschbarer Attestierungs-Verifier (unterstützt Key-Rotation & Widerrufsprüfung).
     pub attestation_verifier: Arc<dyn AttestationVerifier>,
+    /// Lokale Widerrufs-Statusliste für SD-JWT-Attestate (ADR-0018 P2).
+    pub revocations: Arc<RevocationStatusList>,
     /// Austauschbarer EUBW-/eIDAS-2.0-/DID-Trust-Anchor-Resolver.
     pub trust_anchor_resolver: Arc<dyn TrustAnchorResolverPort>,
     /// Austauschbarer ZK-/Privacy-Prover (Stufe 2a Commit-and-Attest <-> Stufe 2b SP1 / Noir).
@@ -148,6 +171,8 @@ pub struct EdgeServices {
     pub ppcshop_catalog: Option<Arc<PpcShopCatalogSource>>,
     /// Optionale SD-01 HMAC-v1-Authentisierung für alle nicht öffentlichen Pfade (CR-01).
     pub sd01_auth: Option<Arc<Sd01HmacVerifier>>,
+    /// Laufzeit-Metriken für `GET /metrics`.
+    pub metrics: Arc<EdgeMetrics>,
     /// Interner MCP-Router über dieselben Ports.
     pub mcp: Arc<McpRouter>,
     /// Basis-URL für GS1 Digital Links (z. B. `https://id.cradipa.eu` oder `http://localhost:8787`).
@@ -193,6 +218,15 @@ pub fn build_router(services: EdgeServices) -> Router {
         )
         .route("/api/v1/import/csv", post(handle_import_csv))
         .route("/api/v1/products/{gtin}", get(handle_get_private_product))
+        .route(
+            "/api/v1/products/{gtin}/approve",
+            post(handle_approve_product),
+        )
+        .route(
+            "/api/v1/products/{gtin}/supplier-request",
+            post(handle_supplier_request),
+        )
+        .route("/api/v1/audit-log", get(handle_list_audit_log))
         .route("/api/v1/zk/prove/sbom-vex", post(handle_zk_prove_sbom_vex))
         .route(
             "/api/v1/zk/prove/ppwr-batch",
@@ -206,8 +240,15 @@ pub fn build_router(services: EdgeServices) -> Router {
         .route("/api/v1/ppwr/assess", post(handle_assess_ppwr))
         .route("/api/v1/epr/record", post(handle_record_epr))
         .route("/api/v1/epr/summary", get(handle_epr_summary))
+        .route("/api/v1/epr/export/{country}", get(handle_epr_export))
         .route("/api/v1/seals/anchor", post(handle_seal_anchor))
         .route("/api/v1/seals/proof/{hash}", get(handle_seal_proof))
+        .route(
+            "/api/v1/attestations/revoke",
+            post(handle_revoke_attestation),
+        )
+        .route("/api/v1/status-list", get(handle_status_list))
+        .route("/metrics", get(handle_metrics))
         .route("/api/v1/sync/ppcshop", post(handle_sync_ppcshop))
         .route("/mcp", post(handle_http_mcp_proxy))
         .route_layer(middleware::from_fn_with_state(
@@ -217,8 +258,17 @@ pub fn build_router(services: EdgeServices) -> Router {
 
     open_routes
         .merge(protected_routes)
+        .layer(middleware::from_fn_with_state(
+            services.clone(),
+            metrics_middleware,
+        ))
         .layer(CorsLayer::permissive())
         .with_state(services)
+}
+
+async fn metrics_middleware(State(svc): State<EdgeServices>, req: Request, next: Next) -> Response {
+    svc.metrics.requests_total.fetch_add(1, Ordering::Relaxed);
+    next.run(req).await
 }
 
 async fn sd01_auth_middleware(
@@ -245,6 +295,9 @@ async fn sd01_auth_middleware(
         header_str(HEADER_NONCE),
         header_str(HEADER_SIGNATURE),
     ) else {
+        svc.metrics
+            .auth_failures_total
+            .fetch_add(1, Ordering::Relaxed);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Anmeldung fehlt" })),
@@ -275,6 +328,9 @@ async fn sd01_auth_middleware(
         &bytes,
         current_unix_secs(),
     ) {
+        svc.metrics
+            .auth_failures_total
+            .fetch_add(1, Ordering::Relaxed);
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": err.to_string() })),
@@ -603,6 +659,10 @@ fn build_public_passport(
     let gtin_out = env.product_identity.gtin.clone();
     let name_out = env.product_identity.name.clone();
     let mpn_out = env.product_identity.mpn.clone();
+    let empco_out = env.empco_consumer_info.clone();
+    let data_act_out = env.data_act_iot.clone();
+    let machinery_out = env.machinery_reg_2023_1230.clone();
+    let ai_act_out = env.ai_act_scope;
     let (cra, dpp, ppwr, gpsr) = project_public_sections(env, &country_upper, &lang_lower);
 
     Ok(PublicPassportDto {
@@ -618,6 +678,10 @@ fn build_public_passport(
         dpp,
         ppwr,
         gpsr,
+        empco: empco_out,
+        data_act: data_act_out,
+        machinery: machinery_out,
+        ai_act_scope: ai_act_out,
     })
 }
 
@@ -922,6 +986,642 @@ async fn handle_epr_summary(
     })))
 }
 
+/// Liefert den aktuellen UTC-Zeitstempel im RFC-3339-Format (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
+pub fn now_utc_rfc3339() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = i64::try_from(secs / 86_400).unwrap_or(0);
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = u64::try_from(z.rem_euclid(146_097)).unwrap_or(0);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[derive(Debug, Deserialize)]
+struct ApproveProductRequest {
+    approved_by: String,
+    #[serde(default)]
+    approved_at_utc: Option<String>,
+    #[serde(default)]
+    evidence_sha256: Option<String>,
+    #[serde(default)]
+    notes: Option<String>,
+    #[serde(default = "default_country")]
+    country: String,
+    #[serde(default = "default_eval_date")]
+    date: String,
+}
+
+async fn handle_approve_product(
+    State(svc): State<EdgeServices>,
+    Path(gtin_param): Path<String>,
+    Json(req): Json<ApproveProductRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if req.approved_by.trim().is_empty() {
+        return Err(bad_request_err(
+            "approved_by darf für eine dokumentierte Freigabe nicht leer sein",
+        ));
+    }
+    let mut env = svc
+        .vault
+        .get_by_gtin(&gtin_param)
+        .map_err(internal_err)?
+        .ok_or_else(|| not_found_err(&gtin_param))?;
+
+    let timestamp = req
+        .approved_at_utc
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(now_utc_rfc3339);
+
+    let approval = HumanApprovalRecord {
+        approved_by: req.approved_by.trim().to_string(),
+        approved_at_utc: timestamp.clone(),
+        evidence_sha256: req.evidence_sha256.clone(),
+        notes: req.notes.clone(),
+    };
+    env.human_approval = Some(approval.clone());
+    svc.vault
+        .upsert_envelope(env.clone())
+        .map_err(bad_request_err)?;
+
+    let detail = req.notes.as_deref().map_or_else(
+        || format!("Menschliche Compliance-Freigabe für GTIN {gtin_param}"),
+        |note| format!("Menschliche Freigabe für GTIN {gtin_param}: {note}"),
+    );
+    svc.vault
+        .append_audit_entry(AuditLogEntry {
+            timestamp_utc: timestamp,
+            actor: approval.approved_by.clone(),
+            action: "human_approval".to_string(),
+            gtin: Some(gtin_param.clone()),
+            detail,
+            evidence_sha256: req.evidence_sha256,
+        })
+        .map_err(internal_err)?;
+    svc.metrics.approvals_total.fetch_add(1, Ordering::Relaxed);
+
+    let ctx = EvaluationContext {
+        target_countries: vec![req.country.to_uppercase()],
+        evaluation_date: req.date,
+    };
+    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+
+    Ok(Json(json!({
+        "status": "approved",
+        "gtin": gtin_param,
+        "human_approval": approval,
+        "policy_decision": decision
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditLogQuery {
+    gtin: Option<String>,
+    action: Option<String>,
+}
+
+async fn handle_list_audit_log(
+    State(svc): State<EdgeServices>,
+    Query(query): Query<AuditLogQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let entries: Vec<AuditLogEntry> = svc
+        .vault
+        .list_audit_entries()
+        .map_err(internal_err)?
+        .into_iter()
+        .filter(|entry| {
+            query
+                .gtin
+                .as_deref()
+                .is_none_or(|g| entry.gtin.as_deref() == Some(g))
+                && query
+                    .action
+                    .as_deref()
+                    .is_none_or(|a| entry.action.eq_ignore_ascii_case(a))
+        })
+        .collect();
+    Ok(Json(json!({
+        "count": entries.len(),
+        "entries": entries
+    })))
+}
+
+async fn handle_supplier_request(
+    State(svc): State<EdgeServices>,
+    Path(gtin_param): Path<String>,
+    Query(query): Query<PassportQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let env = svc
+        .vault
+        .get_by_gtin(&gtin_param)
+        .map_err(internal_err)?
+        .ok_or_else(|| not_found_err(&gtin_param))?;
+
+    let ctx = EvaluationContext {
+        target_countries: vec![query.country.to_uppercase()],
+        evaluation_date: query.date,
+    };
+    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let open_findings: Vec<_> = decision
+        .findings
+        .iter()
+        .filter(|f| f.severity != TrafficLight::Green)
+        .collect();
+    let missing_rule_ids: Vec<String> = open_findings.iter().map(|f| f.rule_id.clone()).collect();
+
+    let bullets_de = if open_findings.is_empty() {
+        "- Keine offenen gesetzlichen Nachweislücken festgestellt.".to_string()
+    } else {
+        open_findings
+            .iter()
+            .map(|f| format!("- [{} / {}] {}", f.rule_id, f.regulation, f.message))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let bullets_en = if open_findings.is_empty() {
+        "- No missing EU compliance evidence identified.".to_string()
+    } else {
+        open_findings
+            .iter()
+            .map(|f| format!("- [{} / {}] {}", f.rule_id, f.regulation, f.message))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    let product_name = &env.product_identity.name;
+    let mfr_name = &env.economic_operators.manufacturer.name;
+    let subject_de =
+        format!("EU-Compliance-Nachweisanforderung: {product_name} (GTIN {gtin_param})");
+    let body_de = format!(
+        "Sehr geehrte Damen und Herren ({mfr_name}),\n\n\
+         für den rechtskonformen EU-Vertrieb des Produkts \"{product_name}\" (GTIN {gtin_param}) \
+         benötigen wir folgende gesetzliche Compliance-Nachweise (CRA / GPSR / ESPR / BatterieVO / PPWR / EmpCo):\n\n\
+         {bullets_de}\n\n\
+         Bitte übermitteln Sie die zugehörigen EU-Konformitätserklärungen, technischen Angaben oder \
+         einen signierten CRADiPa/CCE-Datensatz zeitnah an unser Compliance-Team.\n\n\
+         Vielen Dank für Ihre Unterstützung."
+    );
+    let subject_en = format!("EU Compliance Evidence Request: {product_name} (GTIN {gtin_param})");
+    let body_en = format!(
+        "Dear {mfr_name} Compliance Team,\n\n\
+         To ensure EU regulatory compliance for \"{product_name}\" (GTIN {gtin_param}), \
+         please provide the missing documentation and structured attributes listed below:\n\n\
+         {bullets_en}\n\n\
+         Please reply with the relevant EU Declaration of Conformity (DoC), technical support period details, \
+         or a signed CRADiPa/CCE compliance record.\n\n\
+         Thank you for your prompt cooperation."
+    );
+
+    svc.vault
+        .append_audit_entry(AuditLogEntry {
+            timestamp_utc: now_utc_rfc3339(),
+            actor: "cradipa-edge".to_string(),
+            action: "supplier_request_generated".to_string(),
+            gtin: Some(gtin_param.clone()),
+            detail: format!(
+                "Lieferantenanfrage an '{mfr_name}' erzeugt ({} offene Punkte)",
+                missing_rule_ids.len()
+            ),
+            evidence_sha256: None,
+        })
+        .map_err(internal_err)?;
+
+    Ok(Json(json!({
+        "gtin": gtin_param,
+        "product_name": product_name,
+        "manufacturer": env.economic_operators.manufacturer,
+        "overall": decision.overall,
+        "missing_rule_ids": missing_rule_ids,
+        "subject_de": subject_de,
+        "body_de": body_de,
+        "subject_en": subject_en,
+        "body_en": body_en
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct EprExportQuery {
+    #[serde(default)]
+    period: Option<String>,
+    #[serde(default = "default_epr_format")]
+    format: String,
+    #[serde(default = "default_home_country")]
+    home_country: String,
+    #[serde(default)]
+    lucid_reg_id: Option<String>,
+}
+
+fn default_epr_format() -> String {
+    "csv".to_string()
+}
+
+fn default_home_country() -> String {
+    "AT".to_string()
+}
+
+async fn handle_epr_export(
+    State(svc): State<EdgeServices>,
+    Path(country): Path<String>,
+    Query(query): Query<EprExportQuery>,
+) -> Response {
+    let country_upper = country.trim().to_uppercase();
+    let period_label = query.period.as_deref().unwrap_or("all");
+    let totals = match svc.vault.aggregate_epr_grams(query.period.as_deref()) {
+        Ok(t) => t,
+        Err(err) => return internal_err(err).into_response(),
+    };
+    let empty_map = std::collections::BTreeMap::new();
+    let country_grams = totals.get(&country_upper).unwrap_or(&empty_map);
+
+    let is_xml = query.format.eq_ignore_ascii_case("xml");
+    let (body, content_type, ext) = if is_xml && country_upper == "DE" {
+        let exporter = LucidDeExporter;
+        match exporter.export_xml(period_label, country_grams, query.lucid_reg_id.as_deref()) {
+            Ok(xml) => (xml, "application/xml; charset=utf-8", "xml"),
+            Err(err) => return bad_request_err(err).into_response(),
+        }
+    } else if is_xml {
+        return bad_request_err(format!(
+            "XML-Export ist derzeit nur für DE (LUCID) verfügbar; für '{country_upper}' bitte format=csv nutzen"
+        ))
+        .into_response();
+    } else {
+        let Some(exporter) = exporter_for_country(&country_upper) else {
+            return bad_request_err(format!(
+                "Kein nationaler EPR-Exporter für Zielland '{country_upper}' verfügbar (unterstützt: DE, AT, FR, IT, PL)"
+            ))
+            .into_response();
+        };
+        match exporter.export_declaration(period_label, country_grams) {
+            Ok(csv) => (csv, "text/csv; charset=utf-8", "csv"),
+            Err(err) => return bad_request_err(err).into_response(),
+        }
+    };
+
+    let _ = svc.vault.append_audit_entry(AuditLogEntry {
+        timestamp_utc: now_utc_rfc3339(),
+        actor: "cradipa-edge".to_string(),
+        action: "epr_export".to_string(),
+        gtin: None,
+        detail: format!(
+            "Nationaler EPR-Export für {country_upper} (Periode '{period_label}', Format '{ext}')"
+        ),
+        evidence_sha256: None,
+    });
+    svc.metrics
+        .epr_exports_total
+        .fetch_add(1, Ordering::Relaxed);
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"epr-{country_upper}-{period_label}.{ext}\""),
+        );
+    let total_net_kg = country_grams.values().sum::<f64>() / 1_000.0;
+    if let Some(warning) = ppwr_art45_ar_warning(&country_upper, &query.home_country, total_net_kg)
+    {
+        builder = builder.header("X-PPWR-Art45-Warning", to_ascii_header_value(&warning));
+    }
+
+    builder
+        .body(Body::from(body))
+        .unwrap_or_else(|err| internal_err(err).into_response())
+}
+
+fn to_ascii_header_value(input: &str) -> String {
+    input
+        .replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue")
+        .replace('Ä', "Ae")
+        .replace('Ö', "Oe")
+        .replace('Ü', "Ue")
+        .replace('ß', "ss")
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .collect()
+}
+
+#[derive(Debug, Deserialize)]
+struct RevokeAttestationRequest {
+    token_or_id: String,
+    reason: String,
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    revoked_at_utc: Option<String>,
+}
+
+async fn handle_revoke_attestation(
+    State(svc): State<EdgeServices>,
+    Json(req): Json<RevokeAttestationRequest>,
+) -> Result<(StatusCode, Json<Value>), (StatusCode, Json<Value>)> {
+    let timestamp = req
+        .revoked_at_utc
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(now_utc_rfc3339);
+    let actor = req
+        .actor
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "cradipa-edge".to_string());
+    let id = svc
+        .revocations
+        .revoke(&req.token_or_id, &req.reason, &timestamp)
+        .map_err(bad_request_err)?;
+    svc.metrics
+        .revocations_total
+        .fetch_add(1, Ordering::Relaxed);
+    svc.vault
+        .append_audit_entry(AuditLogEntry {
+            timestamp_utc: timestamp.clone(),
+            actor,
+            action: "attestation_revoked".to_string(),
+            gtin: None,
+            detail: format!("Attestat widerrufen: {}", req.reason),
+            evidence_sha256: Some(id.clone()),
+        })
+        .map_err(internal_err)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "status": "revoked",
+            "attestation_id_sha256": id,
+            "revoked_at_utc": timestamp
+        })),
+    ))
+}
+
+async fn handle_status_list(State(svc): State<EdgeServices>) -> Json<Value> {
+    Json(serde_json::to_value(svc.revocations.snapshot()).unwrap_or_default())
+}
+
+async fn handle_metrics(State(svc): State<EdgeServices>) -> Response {
+    let products = svc.vault.list_gtins().map_or(0, |v| v.len());
+    let epr_entries = svc.vault.list_epr_entries().map_or(0, |v| v.len());
+    let audit_entries = svc.vault.list_audit_entries().map_or(0, |v| v.len());
+    let revoked = svc.revocations.count();
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "# HELP cradipa_build_info Build- und Versionsinformation von cradipa-edge."
+    );
+    let _ = writeln!(out, "# TYPE cradipa_build_info gauge");
+    let _ = writeln!(
+        out,
+        "cradipa_build_info{{version=\"{}\",vault=\"{}\"}} 1",
+        env!("CARGO_PKG_VERSION"),
+        svc.vault.backend_id()
+    );
+    let _ = writeln!(out, "# TYPE cradipa_requests_total counter");
+    let _ = writeln!(
+        out,
+        "cradipa_requests_total {}",
+        svc.metrics.requests_total.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(out, "# TYPE cradipa_auth_failures_total counter");
+    let _ = writeln!(
+        out,
+        "cradipa_auth_failures_total {}",
+        svc.metrics.auth_failures_total.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(out, "# TYPE cradipa_approvals_total counter");
+    let _ = writeln!(
+        out,
+        "cradipa_approvals_total {}",
+        svc.metrics.approvals_total.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(out, "# TYPE cradipa_revocations_total counter");
+    let _ = writeln!(
+        out,
+        "cradipa_revocations_total {}",
+        svc.metrics.revocations_total.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(out, "# TYPE cradipa_epr_exports_total counter");
+    let _ = writeln!(
+        out,
+        "cradipa_epr_exports_total {}",
+        svc.metrics.epr_exports_total.load(Ordering::Relaxed)
+    );
+    let _ = writeln!(out, "# TYPE cradipa_vault_products_total gauge");
+    let _ = writeln!(out, "cradipa_vault_products_total {products}");
+    let _ = writeln!(out, "# TYPE cradipa_vault_epr_entries_total gauge");
+    let _ = writeln!(out, "cradipa_vault_epr_entries_total {epr_entries}");
+    let _ = writeln!(out, "# TYPE cradipa_vault_audit_entries_total gauge");
+    let _ = writeln!(out, "cradipa_vault_audit_entries_total {audit_entries}");
+    let _ = writeln!(out, "# TYPE cradipa_revoked_attestations_total gauge");
+    let _ = writeln!(out, "cradipa_revoked_attestations_total {revoked}");
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )
+        .body(Body::from(out))
+        .unwrap_or_else(|err| internal_err(err).into_response())
+}
+
+/// Zusammenfassung eines 10-Jahres-Compliance-Archiv-Backups bzw. einer Wiederherstellung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupSummary {
+    /// Ziel- oder Quellverzeichnis des Backups.
+    pub directory: String,
+    /// Anzahl gesicherter/wiederhergestellter Produkt-Envelopes.
+    pub envelopes_count: usize,
+    /// Anzahl gesicherter/wiederhergestellter EPR-Einzelbuchungen.
+    pub epr_entries_count: usize,
+    /// Anzahl gesicherter/wiederhergestellter Audit-Log-Einträge.
+    pub audit_entries_count: usize,
+    /// SHA-256-Prüfsumme des Backup-Manifests (`manifest.json`).
+    pub manifest_sha256: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct BackupManifest {
+    format_version: String,
+    service_version: String,
+    vault_backend: String,
+    created_at_utc: String,
+    envelopes_count: usize,
+    epr_entries_count: usize,
+    audit_entries_count: usize,
+}
+
+/// Exportiert den gesamten lokalen Vault (`envelopes.json`, `epr_entries.json`, `audit_log.json`,
+/// `manifest.json`) inklusive integritätsgeschützter `SHA256SUMS.txt` für die 10-Jahres-Archivierung
+/// nach CRA Art. 13 Abs. 13 & EU-Produkthaftungsrichtlinie (PLD 2024/2853).
+pub fn export_vault_backup(
+    vault: &dyn ComplianceVault,
+    output_dir: &FsPath,
+) -> Result<BackupSummary, String> {
+    fs::create_dir_all(output_dir)
+        .map_err(|e| format!("Backup-Verzeichnis fehlgeschlagen: {e}"))?;
+
+    let gtins = vault.list_gtins().map_err(|e| e.to_string())?;
+    let mut envelopes = Vec::with_capacity(gtins.len());
+    for g in &gtins {
+        if let Some(env) = vault.get_by_gtin(g).map_err(|e| e.to_string())? {
+            envelopes.push(env);
+        }
+    }
+    let epr_entries = vault.list_epr_entries().map_err(|e| e.to_string())?;
+    let audit_entries = vault.list_audit_entries().map_err(|e| e.to_string())?;
+
+    let manifest = BackupManifest {
+        format_version: "1.0".to_string(),
+        service_version: env!("CARGO_PKG_VERSION").to_string(),
+        vault_backend: vault.backend_id().to_string(),
+        created_at_utc: now_utc_rfc3339(),
+        envelopes_count: envelopes.len(),
+        epr_entries_count: epr_entries.len(),
+        audit_entries_count: audit_entries.len(),
+    };
+
+    let files = [
+        (
+            "envelopes.json",
+            serde_json::to_string_pretty(&envelopes).map_err(|e| e.to_string())?,
+        ),
+        (
+            "epr_entries.json",
+            serde_json::to_string_pretty(&epr_entries).map_err(|e| e.to_string())?,
+        ),
+        (
+            "audit_log.json",
+            serde_json::to_string_pretty(&audit_entries).map_err(|e| e.to_string())?,
+        ),
+        (
+            "manifest.json",
+            serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?,
+        ),
+    ];
+
+    let mut sums = String::new();
+    let mut manifest_sha256 = String::new();
+    for (name, content) in &files {
+        fs::write(output_dir.join(name), content)
+            .map_err(|e| format!("Schreiben von '{name}' fehlgeschlagen: {e}"))?;
+        let digest = sha256_hex(content.as_bytes());
+        if *name == "manifest.json" {
+            manifest_sha256.clone_from(&digest);
+        }
+        let _ = writeln!(sums, "{digest}  {name}");
+    }
+    fs::write(output_dir.join("SHA256SUMS.txt"), sums)
+        .map_err(|e| format!("Schreiben von 'SHA256SUMS.txt' fehlgeschlagen: {e}"))?;
+
+    Ok(BackupSummary {
+        directory: output_dir.display().to_string(),
+        envelopes_count: envelopes.len(),
+        epr_entries_count: epr_entries.len(),
+        audit_entries_count: audit_entries.len(),
+        manifest_sha256,
+    })
+}
+
+/// Prüft `SHA256SUMS.txt` strikt (Fail-Closed bei Manipulation!) und stellt Produkt-Envelopes,
+/// EPR-Buchungen und Audit-Log-Einträge aus einem Backup-Verzeichnis wieder her.
+pub fn restore_vault_backup(
+    vault: &dyn ComplianceVault,
+    input_dir: &FsPath,
+) -> Result<BackupSummary, String> {
+    let sums_raw = fs::read_to_string(input_dir.join("SHA256SUMS.txt"))
+        .map_err(|e| format!("SHA256SUMS.txt nicht lesbar: {e}"))?;
+
+    let mut verified_hashes = std::collections::BTreeMap::new();
+    for line in sums_raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some((expected_hex, filename)) = trimmed.split_once("  ") else {
+            return Err(format!("Ungültige Zeile in SHA256SUMS.txt: '{trimmed}'"));
+        };
+        let bytes = fs::read(input_dir.join(filename))
+            .map_err(|e| format!("Backup-Datei '{filename}' fehlt oder nicht lesbar: {e}"))?;
+        let actual_hex = sha256_hex(&bytes);
+        if actual_hex != expected_hex.trim().to_ascii_lowercase() {
+            return Err(format!(
+                "Integritätsfehler in Backup-Datei '{filename}': erwartet {expected_hex}, berechnet {actual_hex}"
+            ));
+        }
+        verified_hashes.insert(filename.to_string(), actual_hex);
+    }
+
+    for required in [
+        "envelopes.json",
+        "epr_entries.json",
+        "audit_log.json",
+        "manifest.json",
+    ] {
+        if !verified_hashes.contains_key(required) {
+            return Err(format!("Pflichtdatei '{required}' fehlt in SHA256SUMS.txt"));
+        }
+    }
+
+    let envelopes: Vec<ComplianceEnvelope> = serde_json::from_str(
+        &fs::read_to_string(input_dir.join("envelopes.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("envelopes.json ungültig: {e}"))?;
+    let epr_entries: Vec<EprShipmentRecord> = serde_json::from_str(
+        &fs::read_to_string(input_dir.join("epr_entries.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("epr_entries.json ungültig: {e}"))?;
+    let audit_entries: Vec<AuditLogEntry> = serde_json::from_str(
+        &fs::read_to_string(input_dir.join("audit_log.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| format!("audit_log.json ungültig: {e}"))?;
+
+    for env in &envelopes {
+        vault
+            .upsert_envelope(env.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    for epr in &epr_entries {
+        vault
+            .record_epr_entry(epr.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    for audit in &audit_entries {
+        vault
+            .append_audit_entry(audit.clone())
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(BackupSummary {
+        directory: input_dir.display().to_string(),
+        envelopes_count: envelopes.len(),
+        epr_entries_count: epr_entries.len(),
+        audit_entries_count: audit_entries.len(),
+        manifest_sha256: verified_hashes["manifest.json"].clone(),
+    })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
 async fn handle_seal_anchor(
     State(svc): State<EdgeServices>,
     Json(req): Json<SealSubmitRequest>,
@@ -1108,8 +1808,9 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use cradipa_crypto::{
-        DOMAIN_PPC_CRADIPA_V1, Ed25519IssuerKey, NoOpSealAnchor, Sd01ClientCredentials,
-        SdJwtAttestationEngine, StaticTrustAnchorRegistry, sign_cradipa_request,
+        DOMAIN_PPC_CRADIPA_V1, Ed25519IssuerKey, Ed25519KeyRingVerifier, NoOpSealAnchor,
+        Sd01ClientCredentials, SdJwtAttestationEngine, StaticTrustAnchorRegistry,
+        sign_cradipa_request,
     };
     use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
     use cradipa_monitor::{EnisaSrpExporter, StaticFeedAdapter};
@@ -1143,8 +1844,12 @@ mod tests {
         let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
         let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
         let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
+        let revocations = Arc::new(RevocationStatusList::new());
+        let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(
+            Ed25519KeyRingVerifier::new(issuer_key.verifying_key())
+                .with_revocations(Arc::clone(&revocations)),
+        );
         let crypto_engine = SdJwtAttestationEngine::new(issuer_key);
-        let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
         let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
         let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> =
             vec![Arc::new(StaticFeedAdapter::new(
@@ -1177,6 +1882,7 @@ mod tests {
             registry,
             attestation_issuer,
             attestation_verifier,
+            revocations,
             trust_anchor_resolver,
             zk_prover,
             zk_verifier,
@@ -1185,6 +1891,7 @@ mod tests {
             seal_anchor,
             ppcshop_catalog: None,
             sd01_auth,
+            metrics: Arc::new(EdgeMetrics::default()),
             mcp,
             resolver_base_url: "https://id.cradipa.eu".to_string(),
         })
@@ -1833,5 +2540,321 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
             .unwrap();
         let p_json: Value = serde_json::from_slice(&p_bytes).unwrap();
         assert_eq!(p_json["verification"]["valid"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn human_approval_clears_trust_001_writes_audit_log_and_generates_supplier_request() {
+        let app = test_app();
+        let csv_payload = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_name;eu_responsible_country;cra_category;ce_marked;contains_battery;battery_type;user_replaceable_art11;packaging_material;packaging_mass_grams;dim_l_mm;dim_w_mm;dim_h_mm
+4023125030574;AVM FRITZ!Box 7690;20003057;distributor;AVM GmbH;DE;;;important_class_1;true;false;;;PAP 20;210;295;240;85
+";
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/import/csv")
+                    .body(Body::from(csv_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        // 1. Lieferantenanfrage listet offene Befunde (u. a. TRUST-001 & CRA-002)
+        let req_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/products/4023125030574/supplier-request?country=DE")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(req_resp.status(), StatusCode::OK);
+        let req_bytes = axum::body::to_bytes(req_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let req_json: Value = serde_json::from_slice(&req_bytes).unwrap();
+        let missing = req_json["missing_rule_ids"].as_array().unwrap();
+        assert!(missing.iter().any(|r| r == "TRUST-001"));
+        assert!(
+            req_json["body_de"]
+                .as_str()
+                .unwrap()
+                .contains("AVM FRITZ!Box 7690")
+        );
+
+        // 2. Menschliche Freigabe entfernt TRUST-001 und protokolliert im Audit-Log
+        let approve_body = json!({
+            "approved_by": "wolfgang.preier",
+            "evidence_sha256": "a".repeat(64),
+            "notes": "Hersteller-EU-DoC manuell verifiziert"
+        });
+        let approve_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/products/4023125030574/approve")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(approve_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(approve_resp.status(), StatusCode::OK);
+        let approve_bytes = axum::body::to_bytes(approve_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let approve_json: Value = serde_json::from_slice(&approve_bytes).unwrap();
+        let findings = approve_json["policy_decision"]["findings"]
+            .as_array()
+            .unwrap();
+        assert!(
+            !findings.iter().any(|f| f["rule_id"] == "TRUST-001"),
+            "TRUST-001 muss nach menschlicher Freigabe entfallen"
+        );
+
+        // 3. Audit-Log enthält beide Vorgänge
+        let audit_resp = app
+            .oneshot(
+                Request::get("/api/v1/audit-log?gtin=4023125030574")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(audit_resp.status(), StatusCode::OK);
+        let audit_bytes = axum::body::to_bytes(audit_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let audit_json: Value = serde_json::from_slice(&audit_bytes).unwrap();
+        assert_eq!(audit_json["count"], json!(2));
+        assert_eq!(audit_json["entries"][1]["action"], json!("human_approval"));
+    }
+
+    #[tokio::test]
+    async fn exports_national_epr_xml_and_csv_with_ppwr_art45_cross_border_warning() {
+        let app = test_app();
+        let rec = json!({
+            "shipment_id": "SHP-DE-101",
+            "booked_date": "2027-03-10",
+            "destination_country_iso2": "DE",
+            "material_code": "PAP 20",
+            "mass_grams": 2500.0
+        });
+        let rec_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/epr/record")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(rec.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_resp.status(), StatusCode::CREATED);
+
+        let xml_resp = app
+            .clone()
+            .oneshot(
+                Request::get(
+                    "/api/v1/epr/export/DE?period=2027&format=xml&home_country=AT&lucid_reg_id=DE1234567890123",
+                )
+                .body(Body::empty())
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(xml_resp.status(), StatusCode::OK);
+        assert!(
+            xml_resp
+                .headers()
+                .get("X-PPWR-Art45-Warning")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|w| w.contains("Art. 45"))
+        );
+        let xml_bytes = axum::body::to_bytes(xml_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let xml_text = String::from_utf8(xml_bytes.to_vec()).unwrap();
+        assert!(xml_text.contains("<LucidMengenmeldung"));
+        assert!(xml_text.contains("DE1234567890123"));
+        assert!(xml_text.contains("2.500"));
+
+        let csv_resp = app
+            .oneshot(
+                Request::get("/api/v1/epr/export/FR?period=2027&format=csv&home_country=AT")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(csv_resp.status(), StatusCode::OK);
+        let csv_bytes = axum::body::to_bytes(csv_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let csv_text = String::from_utf8(csv_bytes.to_vec()).unwrap();
+        assert!(
+            csv_text.contains(
+                "Periode;Pays;EcoOrganisme;Code_Materiau_UE;Categorie_CITEO;Masse_Nette_kg"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn revokes_attestation_blocks_reverification_and_exposes_openmetrics() {
+        let app = test_app();
+        let csv_payload = "\
+gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_name;eu_responsible_country;cra_category;ce_marked;contains_battery;battery_type;user_replaceable_art11;packaging_material;packaging_mass_grams;dim_l_mm;dim_w_mm;dim_h_mm
+4023125030574;AVM FRITZ!Box 7690;20003057;distributor;AVM GmbH;DE;;;important_class_1;true;false;;;PAP 20;210;295;240;85
+";
+        let _ = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/import/csv")
+                    .body(Body::from(csv_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let att_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/public/attestation/4023125030574?country=DE")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(att_resp.status(), StatusCode::OK);
+        let att_bytes = axum::body::to_bytes(att_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let sd_jwt = serde_json::from_slice::<Value>(&att_bytes).unwrap()["sd_jwt"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        // Widerrufen
+        let rev_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/attestations/revoke")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "token_or_id": sd_jwt,
+                            "reason": "Aktiv ausgenutzte Schwachstelle CVE-2026-99999",
+                            "actor": "wolfgang.preier"
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rev_resp.status(), StatusCode::CREATED);
+
+        // Status-Liste meldet 1 Widerruf
+        let sl_resp = app
+            .clone()
+            .oneshot(
+                Request::get("/api/v1/status-list")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sl_resp.status(), StatusCode::OK);
+        let sl_bytes = axum::body::to_bytes(sl_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let sl_json: Value = serde_json::from_slice(&sl_bytes).unwrap();
+        assert_eq!(sl_json["revoked_count"], json!(1));
+
+        // Erneute Verifikation (auch abgeleitete Präsentation) muss nun scheitern
+        let minimized = cradipa_crypto::present_sd_jwt(&sd_jwt, &["ce_marked"]).unwrap();
+        let verify_resp = app
+            .clone()
+            .oneshot(
+                Request::post("/api/v1/verify/attestation")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({ "token": minimized }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(verify_resp.status(), StatusCode::BAD_REQUEST);
+
+        // OpenMetrics /metrics Endpunkt prüfen
+        let metrics_resp = app
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(metrics_resp.status(), StatusCode::OK);
+        let m_bytes = axum::body::to_bytes(metrics_resp.into_body(), 1_000_000)
+            .await
+            .unwrap();
+        let m_text = String::from_utf8(m_bytes.to_vec()).unwrap();
+        assert!(m_text.contains("cradipa_build_info"));
+        assert!(m_text.contains("cradipa_vault_products_total 1"));
+        assert!(m_text.contains("cradipa_revoked_attestations_total 1"));
+    }
+
+    #[test]
+    fn backup_and_restore_roundtrip_verifies_sha256_and_detects_tampering() {
+        let src_vault = InMemoryVault::new();
+        let raw = include_str!("../../../fixtures/cce-v0.1-vectors.json");
+        let vectors: Vec<ComplianceEnvelope> = serde_json::from_str(raw).unwrap();
+        for env in &vectors {
+            src_vault.upsert_envelope(env.clone()).unwrap();
+        }
+        src_vault
+            .record_epr_entry(EprShipmentRecord {
+                shipment_id: Some("SHP-BKP-1".to_string()),
+                booked_date: "2027-04-01".to_string(),
+                destination_country_iso2: "DE".to_string(),
+                material_code: "PAP 20".to_string(),
+                mass_grams: 500.0,
+                customer_type: cradipa_ports::EprCustomerType::Household,
+                takeback_deduction_grams: 0.0,
+            })
+            .unwrap();
+        src_vault
+            .append_audit_entry(AuditLogEntry {
+                timestamp_utc: "2027-04-01T12:00:00Z".to_string(),
+                actor: "admin".to_string(),
+                action: "human_approval".to_string(),
+                gtin: Some(vectors[0].product_identity.gtin.clone()),
+                detail: "Archiv-Test".to_string(),
+                evidence_sha256: None,
+            })
+            .unwrap();
+
+        let dir = std::env::temp_dir().join(format!("cradipa-backup-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let exported = export_vault_backup(&src_vault, &dir).unwrap();
+        assert_eq!(exported.envelopes_count, vectors.len());
+        assert_eq!(exported.epr_entries_count, 1);
+        assert_eq!(exported.audit_entries_count, 1);
+        assert_eq!(exported.manifest_sha256.len(), 64);
+
+        let dst_vault = InMemoryVault::new();
+        let restored = restore_vault_backup(&dst_vault, &dir).unwrap();
+        assert_eq!(restored.envelopes_count, vectors.len());
+        assert_eq!(dst_vault.list_gtins().unwrap().len(), vectors.len());
+        assert_eq!(dst_vault.list_epr_entries().unwrap().len(), 1);
+        assert_eq!(dst_vault.list_audit_entries().unwrap().len(), 1);
+
+        // Manipulation einer Datei muss Fail-Closed erkannt werden
+        let mut tampered = fs::read_to_string(dir.join("envelopes.json")).unwrap();
+        tampered.push(' ');
+        fs::write(dir.join("envelopes.json"), tampered).unwrap();
+        let tamper_vault = InMemoryVault::new();
+        let err = restore_vault_backup(&tamper_vault, &dir).unwrap_err();
+        assert!(err.contains("Integritätsfehler"));
+        assert_eq!(tamper_vault.list_gtins().unwrap().len(), 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

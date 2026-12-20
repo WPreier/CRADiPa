@@ -10,9 +10,10 @@
 //! hinter [`ComplianceVault`] lässt sich SQLite jederzeit durch PostgreSQL, SQLCipher oder
 //! einen abgesetzten DB-Proxy-Service ersetzen, ohne Business-Code anzufassen.
 
-use crate::validate_epr_entry;
+use crate::{validate_audit_entry, validate_epr_entry};
 use cradipa_ports::{
-    ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord, PortError,
+    AuditLogEntry, ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord,
+    PortError,
 };
 use cradipa_schema::ComplianceEnvelope;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -47,6 +48,21 @@ const MIGRATION_V2_INDEX_SQL: &str = "
 CREATE UNIQUE INDEX IF NOT EXISTS idx_epr_shipment_material
     ON epr_ledger_entries (shipment_id, material_code)
     WHERE shipment_id IS NOT NULL;
+";
+
+const MIGRATION_V3_AUDIT_SQL: &str = "
+CREATE TABLE IF NOT EXISTS audit_log_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp_utc TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    gtin TEXT,
+    detail TEXT NOT NULL,
+    evidence_sha256 TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_gtin_action
+    ON audit_log_entries (gtin, action);
 ";
 
 /// SQLite-Speicher-Adapter (implementiert `ComplianceVault`).
@@ -85,6 +101,11 @@ impl SqliteVault {
                 detail: format!("Schema-Migration v1 fehlgeschlagen: {err}"),
             })?;
         Self::migrate_epr_v2(&conn)?;
+        conn.execute_batch(MIGRATION_V3_AUDIT_SQL)
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: "sqlite-bundled".to_string(),
+                detail: format!("Schema-Migration v3 Audit-Log fehlgeschlagen: {err}"),
+            })?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -375,6 +396,118 @@ impl ComplianceVault for SqliteVault {
             totals.entry(country).or_default().insert(mat, breakdown);
         }
         Ok(totals)
+    }
+
+    fn list_epr_entries(&self) -> Result<Vec<EprShipmentRecord>, PortError> {
+        let conn = self.conn.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "SQLite Mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT shipment_id, booked_date, destination_country_iso2, material_code,
+                        mass_grams, customer_type, takeback_deduction_grams
+                 FROM epr_ledger_entries
+                 ORDER BY id ASC",
+            )
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite EPR-List fehlgeschlagen: {err}"),
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                let ct: String = row.get(5)?;
+                Ok(EprShipmentRecord {
+                    shipment_id: row.get(0)?,
+                    booked_date: row.get(1)?,
+                    destination_country_iso2: row.get(2)?,
+                    material_code: row.get(3)?,
+                    mass_grams: row.get(4)?,
+                    customer_type: if ct == "commercial" {
+                        EprCustomerType::Commercial
+                    } else {
+                        EprCustomerType::Household
+                    },
+                    takeback_deduction_grams: row.get(6)?,
+                })
+            })
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite EPR-List Query fehlgeschlagen: {err}"),
+            })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite EPR-List Row-Fehler: {err}"),
+            })?);
+        }
+        Ok(out)
+    }
+
+    fn append_audit_entry(&self, entry: AuditLogEntry) -> Result<(), PortError> {
+        validate_audit_entry(&entry)?;
+        let conn = self.conn.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "SQLite Mutex poisoned".to_string(),
+        })?;
+        conn.execute(
+            "INSERT INTO audit_log_entries (timestamp_utc, actor, action, gtin, detail, evidence_sha256)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                entry.timestamp_utc,
+                entry.actor,
+                entry.action,
+                entry.gtin,
+                entry.detail,
+                entry.evidence_sha256
+            ],
+        )
+        .map_err(|err| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: format!("SQLite Audit-Insert fehlgeschlagen: {err}"),
+        })?;
+        Ok(())
+    }
+
+    fn list_audit_entries(&self) -> Result<Vec<AuditLogEntry>, PortError> {
+        let conn = self.conn.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "SQLite Mutex poisoned".to_string(),
+        })?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT timestamp_utc, actor, action, gtin, detail, evidence_sha256
+                 FROM audit_log_entries
+                 ORDER BY id ASC",
+            )
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite Audit-List fehlgeschlagen: {err}"),
+            })?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AuditLogEntry {
+                    timestamp_utc: row.get(0)?,
+                    actor: row.get(1)?,
+                    action: row.get(2)?,
+                    gtin: row.get(3)?,
+                    detail: row.get(4)?,
+                    evidence_sha256: row.get(5)?,
+                })
+            })
+            .map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite Audit-Query fehlgeschlagen: {err}"),
+            })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|err| PortError::AdapterFailure {
+                adapter: self.backend_id().to_string(),
+                detail: format!("SQLite Audit-Row-Fehler: {err}"),
+            })?);
+        }
+        Ok(out)
     }
 }
 

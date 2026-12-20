@@ -358,6 +358,8 @@ export class CradipaPassportElement extends HTMLElement {
       const bat = d.dpp.contains_battery
         ? `${d.dpp.battery_type || "Ja"} (Art. 11 entnehmbar: ${fmtBool(d.dpp.user_replaceable_art11)})`
         : "Keine Batterie enthalten";
+      const empco = d.empco;
+      const dataAct = d.data_act;
       return `
         <div class="grid">
           <dl>
@@ -367,6 +369,10 @@ export class CradipaPassportElement extends HTMLElement {
             <dt>BatterieVO</dt><dd>${esc(bat)}</dd>
             ${d.dpp.eprel_id ? `<dt>EPREL-ID</dt><dd>${esc(d.dpp.eprel_id)}</dd>` : ""}
             ${d.dpp.spare_parts_years ? `<dt>Ersatzteile</dt><dd>${esc(String(d.dpp.spare_parts_years))} Jahre</dd>` : ""}
+            ${empco?.warranty_label_months ? `<dt>Haltbarkeitsgarantie (EmpCo)</dt><dd>${esc(String(empco.warranty_label_months))} Monate</dd>` : ""}
+            ${empco?.software_update_period_months ? `<dt>Software-Updates (EmpCo)</dt><dd>${esc(String(empco.software_update_period_months))} Monate</dd>` : ""}
+            ${empco?.repair_info_uri ? `<dt>Reparaturinfos (R2R)</dt><dd><a href="${esc(empco.repair_info_uri)}" rel="noopener noreferrer">${esc(empco.repair_info_uri)}</a></dd>` : ""}
+            ${dataAct?.connected_product ? `<dt>EU Data Act (IoT)</dt><dd>${dataAct.user_data_access_uri ? `<a href="${esc(dataAct.user_data_access_uri)}" rel="noopener noreferrer">Datenzugang öffnen</a>` : "Vernetztes Produkt"}${dataAct.data_storage_location ? ` (${esc(dataAct.data_storage_location)})` : ""}</dd>` : ""}
           </dl>
           <div class="qr" aria-label="EN 18220 QR-Code für Digitalen Produktpass">${d.qr_svg || ""}</div>
         </div>
@@ -375,7 +381,7 @@ export class CradipaPassportElement extends HTMLElement {
 
     if (this._activeTab === "cra") {
       const findings = (d.policy_decision?.findings || [])
-        .filter((f) => f.regulation.includes("CRA"))
+        .filter((f) => f.regulation.includes("CRA") || f.regulation.includes("AI_ACT") || f.regulation.includes("RED"))
         .map((f) => `<li><strong>${esc(f.rule_id)}:</strong> ${esc(f.message)}</li>`)
         .join("");
       return `
@@ -386,6 +392,7 @@ export class CradipaPassportElement extends HTMLElement {
           <dt>Support-Zeitraum</dt><dd>${esc(d.cra.support_period_end || "Nicht hinterlegt")}</dd>
           <dt>Aktive KEVs</dt><dd>${esc(String(d.cra.active_exploited_cves))}</dd>
           <dt>SBOM-Commitment</dt><dd><code>${esc(d.cra.sbom_commitment_sha256 ? `${d.cra.sbom_commitment_sha256.slice(0, 16)}…` : "Kein Hash hinterlegt")}</code></dd>
+          ${d.ai_act_scope && d.ai_act_scope !== "none" ? `<dt>EU AI Act (2024/1689)</dt><dd>${esc(d.ai_act_scope)}</dd>` : ""}
         </dl>
         ${findings ? `<ul>${findings}</ul>` : ""}
       `;
@@ -435,6 +442,7 @@ export class CradipaPassportElement extends HTMLElement {
     }
 
     const warnings = (d.gpsr.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("");
+    const mach = d.machinery;
     return `
       <dl>
         <dt>Hersteller</dt><dd>${esc(d.gpsr.manufacturer_name)} (${esc(d.gpsr.manufacturer_country)})</dd>
@@ -443,6 +451,11 @@ export class CradipaPassportElement extends HTMLElement {
         ${
           d.gpsr.eu_responsible_name
             ? `<dt>EU-Verantwortlicher</dt><dd>${esc(d.gpsr.eu_responsible_name)}${d.gpsr.eu_responsible_contact ? ` (${esc(d.gpsr.eu_responsible_contact)})` : ""}</dd>`
+            : ""
+        }
+        ${
+          mach?.applicable
+            ? `<dt>MaschinenVO (2023/1230)</dt><dd>CE-Nachweis: ${fmtBool(mach.ce_evidence_available)}${mach.digital_manual_uri ? ` · <a href="${esc(mach.digital_manual_uri)}" rel="noopener noreferrer">Digitale Anleitung</a>` : ""}</dd>`
             : ""
         }
       </dl>

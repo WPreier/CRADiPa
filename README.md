@@ -7,7 +7,8 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa – Föderierte EU-Compliance-Infrastruktur (CRA + DPP + PPWR)
 
-> **v0.12.0 · Migration** Für PPCShop und Siegelservice erlaubt der HTTP-Proxy standardmäßig nur 127.0.0.1 und ::1. Die Variable `CRADIPA_PROXY_ALLOWLIST` ersetzt diese Liste. Beispiel für das interne Netz und einen lokalen Sidecar → `127.0.0.1,::1,shop.internal,10.42.0.0/24`. Nur vertrauenswürdige DNS-Namen zulassen. Ein exakter Name erlaubt alle seine Zieladressen. Bei IP- und CIDR-Einträgen wird die aufgelöste Adresse direkt vor dem Verbindungsaufbau geprüft.
+> **v0.13.0 · Vollständige `ADR-0018`-Umsetzung (P0 + P1 + P2):** `CCE v0.2` (abwärtskompatibel zu `v0.1`), 2027-Policy-Regeln (`eu-core-2026.12.2`), exakte 3D-PPWR-Packprüfung, nationale EPR-Exporter (`DE` LUCID XML/CSV, `AT` ARA, `FR` CITEO, `IT` CONAI, `PL` BDO + Art.-45-Warnung), Human-Approval- & Audit-Log-API, 1-Klick-Lieferantenanfrage, CSP-konformes KMU-Dashboard (`web/edge-dashboard/`), Ed25519-KeyRing-Rotation, `RevocationStatusList`, 10-Jahres-Backup/Restore-CLI (`SHA256SUMS.txt`), OpenMetrics `/metrics` & Graceful Shutdown.
+> **Hinweis Proxy-Allowlist (seit `v0.12.0`):** Für PPCShop und Siegelservice erlaubt der HTTP-Proxy standardmäßig nur `127.0.0.1` und `::1`. `CRADIPA_PROXY_ALLOWLIST` ersetzt diese Liste (z. B. `127.0.0.1,::1,shop.internal,10.42.0.0/24`).
 
 > **Lizenz:** Apache 2.0 · **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)  
 > **Sprache:** Rust (Kern, Ports, Policy, MCP, Edge, Föderation, WASM) + Browser-JS/TS (nur Storefront-Widget & Web-UI)  
@@ -31,40 +32,42 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.12.0)
+├── Cargo.toml                        # Rust Workspace Root (v0.13.0)
 ├── SECURITY.md                       # CRA-Sicherheitsrichtlinie & Responsible Disclosure (ENISA SRP 24h/72h/14d)
 ├── deny.toml                         # WP 4.2 Supply-Chain-Policy (cargo-deny: Lizenzen, Advisories, Quellen)
 ├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
-│   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.1), GS1 GTIN & Digital Link
+│   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.2, rückwärtskompatibel v0.1), GS1 GTIN & Digital Link
 │   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0015)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
 │   ├── cradipa-connectors/           # Katalog-Adapter (CSV/JTL-Ameise, JSON, PPCShop SD-04, Shopware 6, WooCommerce, Shopify Webhooks)
-│   ├── cradipa-crypto/               # Ed25519, SD-JWT (RFC 9901), SD-01 HMAC-v1, TransparencySealPort/PPC-Seals Proxy & EUBW/did:web
+│   ├── cradipa-crypto/               # Ed25519 + KeyRing-Rotation, RevocationStatusList, SD-JWT (RFC 9901), SD-01 HMAC-v1, Seals & EUBW/did:web
 │   ├── cradipa-federation/           # Föderiertes GTIN Commons (Server-Binary + Library: In-Memory, JSON-File & SQLite WAL + HTTP-Sync)
 │   ├── cradipa-monitor/              # Aktives CRA (CSAF 2.0/2.1, OpenVEX, KEV) & EU Safety Gate + HTTP-Proxy + ENISA-SRP (24h/72h/14d)
 │   ├── cradipa-zk/                   # Phase-3 Privacy-/ZK-Guest-Circuits (SBOM/VEX & PPWR Art. 24) & CLI cradipa-verify
 │   ├── cradipa-wasm/                 # Echtes WebAssembly (wasm32-unknown-unknown) Browser-Verifier-Modul (Ed25519/SD-JWT/ZK/GTIN)
-│   ├── cradipa-ppwr/                 # PPWR Art. 10/24 Leervolumen-Rechner, Karton-Optimierer & EPR-Summen (SD-05 Haushalt/Gewerbe/P-04)
+│   ├── cradipa-ppwr/                 # PPWR Art. 10/24 3D-Pack- & Leervolumen-Rechner, Karton-Optimierer, EPR-Summen & Länder-Exporter (DE/AT/FR/IT/PL)
 │   ├── cradipa-cra/                  # CycloneDX 1.6+ Parser (BSI TR-03183-2 + Dogfooding eigener SBOM), OpenVEX 0.2 & SHA-256 Commitments
 │   ├── cradipa-dpp/                  # EN 18219/18220 QR-Code SVG Encoder, BatterieVO (Feb 2027) & EN 18222 EU-DPP-Registry-Proxy
 │   ├── cradipa-policy/               # Austauschbare PolicyEvaluator-Engine auf Basis von regorus (eu-core + CRADIPA_EXTRA_POLICY_DIR)
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
-│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON API-Daemon (PPC-CRADIPA-v1 HMAC, HttpExternalProxy, Live-Sync, Seals, EPR, GS1 & MCP)
+│   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON Edge-Agent (Approval, Audit-Log, Supplier-Request, EPR-Export, Revocation, /metrics, Backup/Restore CLI & MCP)
 ├── integrations/
 │   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
 ├── sbom/
 │   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 140 Komponenten)
 ├── docs/
 │   ├── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
-│   └── security/                     # Versionierte Sicherheits- & Prüfprotokolle (sicherheitsprotokoll-v0.11.0.md)
+│   └── security/                     # Versionierte Sicherheits- & Prüfprotokolle (sicherheitsprotokoll-v0.13.0.md)
 ├── web/
-│   └── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', Same-Origin JSON, Offline-WASM, WCAG 2.1 AA)
+│   ├── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', 2027-Blöcke, Offline-WASM, WCAG 2.1 AA)
+│   └── edge-dashboard/               # Strikt CSP-konformes KMU Admin-Dashboard (Ampel, Approval, Lieferantenanfrage, ENISA-SRP, EPR, Audit-Log)
 ├── policies/
-│   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket (CRA, BatterieVO, PPWR, GPSR, DE/AT/FR/IT)
+│   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket eu-core-2026.12.2 (CRA, BatterieVO 2027, PPWR, GPSR, MaschinenVO, AI Act, Data Act, EmpCo, RED DA)
 ├── schemas/
-│   └── cce-v0.1.schema.json          # Normatives JSON Schema (Draft 2020-12) für CCE v0.1
+│   ├── cce-v0.1.schema.json          # Normatives JSON Schema (Draft 2020-12) für CCE v0.1
+│   └── cce-v0.2.schema.json          # Erweitertes JSON Schema (Draft 2020-12) für CCE v0.2 (inkl. 2027-Blöcke & human_approval)
 ├── fixtures/
 │   ├── cce-v0.1-vectors.json         # 5 kanonische CCE v0.1 Referenz-Testvektoren
 │   └── benchmark-20-skus.json        # 20 reale Geizhals/Haym/Amazon Marktprodukte (IT/Elektronik)
@@ -77,7 +80,7 @@ CRADiPa/
 - **[02 – Alle Technologien einfach erklärt](docs/handbook/02-technologien-einfach-erklaert.md)** (Schulklassen-Analogien zu Rust, Ports/MCP, Rego, SQLite, Ed25519, SD-JWT, Merkle, ZKP, Föderation & WCAG)
 - **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 16 Crates, Endpunkte, Austauschbarkeits-Nachweis)
 - **[04 – Durchsuchbares Glossar (A–Z)](docs/handbook/04-glossar-a-bis-z.md)**
-- **[Sicherheitsrichtlinie (`SECURITY.md`)](SECURITY.md)** & **[Sicherheits- & Prüfprotokoll `v0.11.0`](docs/security/sicherheitsprotokoll-v0.11.0.md)**
+- **[Sicherheitsrichtlinie (`SECURITY.md`)](SECURITY.md)** & **[Sicherheits- & Prüfprotokoll `v0.13.0`](docs/security/sicherheitsprotokoll-v0.13.0.md)**
 
 ### Geplante Erweiterung nach Stufenplan
 - **Phase 1 Abschluss (Pilot-Shop):** Live-Abnahme mit **PPCShop (`PPC-CRADIPA-v1`)** & **`ppc-sealservice` (`PPC-SIGNER-v1`)** über `HttpExternalProxy` sowie optionale weitere Shop-/WaWi-Adapter.

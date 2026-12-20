@@ -19,7 +19,8 @@
 //! internen DB-Proxy-Service).
 
 use cradipa_ports::{
-    ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord, PortError,
+    AuditLogEntry, ComplianceVault, EprCustomerType, EprMaterialBreakdown, EprShipmentRecord,
+    PortError,
 };
 use cradipa_schema::ComplianceEnvelope;
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,8 @@ pub use sqlite::SqliteVault;
 struct VaultState {
     envelopes: BTreeMap<String, ComplianceEnvelope>,
     epr_entries: Vec<EprShipmentRecord>,
+    #[serde(default)]
+    audit_log: Vec<AuditLogEntry>,
 }
 
 /// Thread-sicherer In-Memory-Speicher-Adapter (implementiert `ComplianceVault`).
@@ -138,6 +141,32 @@ impl ComplianceVault for InMemoryVault {
             &guard.epr_entries,
             period_prefix,
         ))
+    }
+
+    fn list_epr_entries(&self) -> Result<Vec<EprShipmentRecord>, PortError> {
+        let guard = self.state.read().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "RwLock poisoned".to_string(),
+        })?;
+        Ok(guard.epr_entries.clone())
+    }
+
+    fn append_audit_entry(&self, entry: AuditLogEntry) -> Result<(), PortError> {
+        validate_audit_entry(&entry)?;
+        let mut guard = self.state.write().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "RwLock poisoned".to_string(),
+        })?;
+        guard.audit_log.push(entry);
+        Ok(())
+    }
+
+    fn list_audit_entries(&self) -> Result<Vec<AuditLogEntry>, PortError> {
+        let guard = self.state.read().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "RwLock poisoned".to_string(),
+        })?;
+        Ok(guard.audit_log.clone())
     }
 }
 
@@ -289,6 +318,46 @@ impl ComplianceVault for JsonFileVault {
             period_prefix,
         ))
     }
+
+    fn list_epr_entries(&self) -> Result<Vec<EprShipmentRecord>, PortError> {
+        let guard = self.lock.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "Mutex poisoned".to_string(),
+        })?;
+        Ok(guard.epr_entries.clone())
+    }
+
+    fn append_audit_entry(&self, entry: AuditLogEntry) -> Result<(), PortError> {
+        validate_audit_entry(&entry)?;
+        let mut guard = self.lock.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "Mutex poisoned".to_string(),
+        })?;
+        guard.audit_log.push(entry);
+        self.persist(&guard)
+    }
+
+    fn list_audit_entries(&self) -> Result<Vec<AuditLogEntry>, PortError> {
+        let guard = self.lock.lock().map_err(|_| PortError::AdapterFailure {
+            adapter: self.backend_id().to_string(),
+            detail: "Mutex poisoned".to_string(),
+        })?;
+        Ok(guard.audit_log.clone())
+    }
+}
+
+pub(crate) fn validate_audit_entry(entry: &AuditLogEntry) -> Result<(), PortError> {
+    if entry.timestamp_utc.trim().is_empty()
+        || entry.actor.trim().is_empty()
+        || entry.action.trim().is_empty()
+    {
+        return Err(PortError::InvalidInput {
+            port: "ComplianceVault",
+            detail: "AuditLogEntry erfordert nicht-leere Felder timestamp_utc, actor und action"
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_epr_entry(entry: &EprShipmentRecord) -> Result<(), PortError> {
@@ -456,6 +525,21 @@ mod tests {
         assert!(vault.delete_by_gtin("4023125030574").unwrap());
         assert!(!vault.delete_by_gtin("4023125030574").unwrap());
         assert_eq!(vault.list_gtins().unwrap().len(), 4);
+        assert_eq!(vault.list_epr_entries().unwrap().len(), 3);
+
+        vault
+            .append_audit_entry(AuditLogEntry {
+                timestamp_utc: "2026-12-21T10:00:00Z".to_string(),
+                actor: "wolfgang.preier".to_string(),
+                action: "human_approval".to_string(),
+                gtin: Some("4023125030574".to_string()),
+                detail: "EU-DoC geprüft und freigegeben".to_string(),
+                evidence_sha256: Some("a".repeat(64)),
+            })
+            .unwrap();
+        let audit = vault.list_audit_entries().unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].action, "human_approval");
     }
 
     #[test]
@@ -478,6 +562,8 @@ mod tests {
         // Reload from disk to verify persistence
         let reloaded = JsonFileVault::open(&tmp).unwrap();
         assert_eq!(reloaded.list_gtins().unwrap().len(), 4);
+        assert_eq!(reloaded.list_epr_entries().unwrap().len(), 3);
+        assert_eq!(reloaded.list_audit_entries().unwrap().len(), 1);
         let _ = fs::remove_file(&tmp);
     }
 }

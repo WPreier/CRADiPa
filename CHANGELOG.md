@@ -9,6 +9,28 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
 
+## [0.13.0] - 2026-12-21
+
+### Hinzugefügt & Umgesetzt (`ADR-0018` Pakete P1 & P2 vollständig)
+- **`CCE v0.2` (abwärtskompatibel zu `v0.1`) & JSON Schema (`schemas/cce-v0.2.schema.json`):**
+  - `ComplianceEnvelope` in `crates/cradipa-schema` um optionale 2027-Blöcke erweitert: `human_approval` (`HumanApprovalRecord`), `empco_consumer_info` (`EmpcoConsumerInfo`), `data_act_iot` (`DataActIotInfo`), `machinery_reg_2023_1230` (`MachineryRegulationInfo`), `ai_act_scope` (`AiActScope`), `battery_due_diligence_2027_08` und `red_da_en18031_compliant`. Alle `CCE v0.1`-Referenzvektoren bleiben unverändert gültig.
+- **2027-Regelwerk `eu-core-2026.12.2` (`policies/eu-core.rego` & `crates/cradipa-policy`):**
+  - Neue Stichtags- & Pflichtregeln: `BAT-2027-DD-01` (BatterieVO Art. 48 ab `2027-08-18`), `AI-ACT-01` (Art. 50 / Anhang III `2027-12-02` / Anhang I `2028-08-02`), `DATA-ACT-01` (IoT Art. 3), `EMPCO-01`/`EMPCO-02` (Umweltaussagen & Update-Zeitraum) sowie `RED-DA-01` (EN 18031 Übergang bis `2027-12-11`).
+  - `TRUST-001` erkennt nun eine gültige, dokumentierte menschliche Freigabe (`human_approval`) und schaltet den Befund nach Prüfung frei (`R-07`).
+- **Exakte 3D-PPWR-Packprüfung (`ERR-0008`) & nationale EPR-Exporter (`crates/cradipa-ppwr`):**
+  - `items_fit_in_carton_3d` prüft echte 3D-Orthogonalpackbarkeit inkl. aller 6 Rotationen (exakte Extreme-Point-Suche bis 8 Artikel + deterministischer Greedy-Fallback) vor der Leervolumen-Quote.
+  - Fünf nationale `EprExporter`-Adapter: `LucidDeExporter` (DE CSV & XML `<LucidMengenmeldung>`), `AraAtExporter` (AT), `CiteoFrExporter` (FR), `ConaiItExporter` (IT), `BdoPlExporter` (PL) sowie `ppwr_art45_ar_warning` für grenzüberschreitenden Fernabsatz.
+- **Compliance-Audit-Log, Human-Approval, Lieferantenanfrage & EPR-Export-API (`cradipa-ports`, `cradipa-vault`, `cradipa-edge`):**
+  - `AuditLogEntry` und Persistenz in `InMemoryVault`, `JsonFileVault` und `SqliteVault` (inkl. Migration `v3`).
+  - Neue geschützte Edge-Endpunkte: `POST /api/v1/products/{gtin}/approve`, `GET /api/v1/audit-log`, `POST /api/v1/products/{gtin}/supplier-request` (DE/EN), `GET /api/v1/epr/export/{country}` (inkl. ASCII-sicherem `X-PPWR-Art45-Warning`-Header).
+- **Widget-Update & strikt CSP-konformes KMU-Dashboard (`web/passport-widget/`, `web/edge-dashboard/`):**
+  - `<cradipa-passport>` zeigt optionale EmpCo-, R2R-, EU-Data-Act-, AI-Act- und MaschinenVO-Blöcke (100 % `style-src 'self'`).
+  - Neues lokales KMU-Admin-Dashboard `web/edge-dashboard/` (`index.html`, `dashboard.css`, `dashboard.js`, WCAG 2.1 AA, null Inline-Skripte/Styles) für SKU-Ampel, 1-Klick-Freigabe, Lieferantenanfrage, ENISA-SRP-Assistent, EPR-Exporte und Audit-Log.
+- **Key-Rotation, Widerrufs-StatusList, 10-Jahres-Backup/Restore, OpenMetrics `/metrics` & Betriebshärtung (P2):**
+  - `Ed25519KeyRingVerifier` (aktiver Schlüssel + Grace-Period-Schlüssel über `CRADIPA_ISSUER_PREVIOUS_PUBLIC_KEYS_HEX`) und `RevocationStatusList` (Widerruf via `POST /api/v1/attestations/revoke`, Abruf via `GET /api/v1/status-list`; sperrt automatisch auch abgeleitete selektive SD-JWT-Präsentationen).
+  - 10-Jahres-Archiv-CLI `cradipa-edge backup <ordner>` und `cradipa-edge restore <ordner>` mit strenger Fail-Closed-`SHA256SUMS.txt`-Prüfung (CRA Art. 13 Abs. 13 & PLD 2024/2853).
+  - OpenMetrics-/Prometheus-Endpunkt `GET /metrics`, geordnetes Herunterfahren (`Graceful Shutdown` für `CTRL+C`/`SIGTERM`), Vault-Dateirechte-Startprüfung sowie erweiterte deterministische Adversarial-Fuzz-Tests für 3D-PPWR, EPR-Exporter, KeyRing und Widerrufslisten.
+
 ## [0.12.0] - 2026-12-18
 
 - Regelpaket `eu-core-2026.12.1` prüft Tier 0 und 3, CRA-Klassen I, II und Critical sowie das Support-Ende bei Eigenmarken. Der letzte Supporttag zählt noch. Fehlende SBOM oder fehlender bzw. abgelaufener Support bleiben rot.

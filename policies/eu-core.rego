@@ -4,8 +4,9 @@
 #
 # Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
 #
-# Versioniertes EU-Basis-Regelpaket (eu-core-2026.12.1) für CRA, BatterieVO (Feb 2027),
-# ESPR/DPP, WEEE, PPWR (DE/AT/FR/IT/ES/NL/BE/PL/SE/DK/GR) und GPSR.
+# Versioniertes EU-Basis-Regelpaket (eu-core-2026.12.2) für CRA, BatterieVO (Feb/Aug 2027),
+# ESPR/DPP, WEEE, PPWR (DE/AT/FR/IT/ES/NL/BE/PL/SE/DK/GR), GPSR, MaschinenVO (EU 2023/1230),
+# KI-VO (EU 2024/1689), EU Data Act, EmpCo/R2R und RED-DA EN 18031.
 
 package cradipa.eu.core
 
@@ -132,6 +133,95 @@ findings contains {
 	input.envelope.dpp_physical_circularity.battery_regulation.battery_passport_uri == null
 }
 
+# BAT-2027-DD-01: Batterieverordnung Art. 48 Sorgfaltspflichten ab 18.08.2027 (Omnibus IV)
+findings contains {
+	"rule_id": "BAT-2027-DD-01",
+	"regulation": "BATTERY/DUE-DILIGENCE",
+	"severity": severity_on("2027-08-18"),
+	"message": "EU-BatterieVO Art. 48 (Stichtag 18.08.2027): Lieferketten-Sorgfaltspflicht-Nachweis fehlt oder ist unbestätigt.",
+} if {
+	input.envelope.dpp_physical_circularity.battery_regulation.contains_battery == true
+	object.get(input.envelope, "battery_due_diligence_2027_08", null) == false
+}
+
+# AI-ACT-01: EU-KI-Verordnung (EU 2024/1689) Transparenz- & Hochrisiko-Stichtage
+findings contains {
+	"rule_id": "AI-ACT-01",
+	"regulation": "AI-ACT",
+	"severity": "yellow",
+	"message": "KI-VO Art. 50: Transparenz- und Kennzeichnungspflicht für KI-Interaktion oder synthetische Inhalte prüfen.",
+} if {
+	object.get(input.envelope, "ai_act_scope", null) == "transparency_art50"
+}
+
+findings contains {
+	"rule_id": "AI-ACT-01",
+	"regulation": "AI-ACT",
+	"severity": severity_on("2027-12-02"),
+	"message": "KI-VO Anhang III (Hochrisiko-KI, Frist 02.12.2027): Konformitätsbewertung, Risikomanagement und technische Doku prüfen.",
+} if {
+	object.get(input.envelope, "ai_act_scope", null) == "high_risk_annex3"
+}
+
+findings contains {
+	"rule_id": "AI-ACT-01",
+	"regulation": "AI-ACT",
+	"severity": severity_on("2028-08-02"),
+	"message": "KI-VO Anhang I (eingebettete KI-Sicherheitskomponente, Frist 02.08.2028): Konformitätsbewertung prüfen.",
+} if {
+	object.get(input.envelope, "ai_act_scope", null) == "embedded_annex1"
+}
+
+# DATA-ACT-01: EU Data Act (EU 2023/2854 Art. 3 Abs. 1) vorvertragliche IoT-Datenzugangsinfo
+findings contains {
+	"rule_id": "DATA-ACT-01",
+	"regulation": "DATA-ACT",
+	"severity": "red",
+	"message": "EU Data Act Art. 3 Abs. 1: Vernetztes Produkt erfordert vorvertragliche Angabe zum Nutzer-Datenzugang (data_act_iot.user_data_access_uri).",
+} if {
+	d := input.envelope.data_act_iot
+	d != null
+	d.connected_product == true
+	object.get(d, "user_data_access_uri", "") == ""
+}
+
+# EMPCO-01: EmpCo (EU 2024/825) Greenwashing-Verbot
+findings contains {
+	"rule_id": "EMPCO-01",
+	"regulation": "EMPCO",
+	"severity": "red",
+	"message": "EmpCo (EU 2024/825): Unbelegte Nachhaltigkeits-/Umweltaussage erkannt – zertifizierten Nachweis hinterlegen oder Aussage entfernen.",
+} if {
+	e := input.envelope.empco_consumer_info
+	e != null
+	object.get(e, "sustainability_claim_verified", true) == false
+}
+
+# EMPCO-02: EmpCo / Right-to-Repair Angabe zur Software-Update-Dauer
+findings contains {
+	"rule_id": "EMPCO-02",
+	"regulation": "EMPCO/R2R",
+	"severity": "yellow",
+	"message": "EmpCo / Right-to-Repair: Mindestzeitraum für Software-Updates (software_update_period_months) für digitales Produkt ergänzen.",
+} if {
+	e := input.envelope.empco_consumer_info
+	e != null
+	input.envelope.cra_digital_security.applicable == true
+	object.get(e, "software_update_period_months", null) == null
+}
+
+# RED-DA-01: Funkanlagenrichtlinie Delegierter Rechtsakt (EN 18031) Übergangsphase vor CRA 11.12.2027
+findings contains {
+	"rule_id": "RED-DA-01",
+	"regulation": "RED-DA",
+	"severity": "red",
+	"message": "RED Delegierter Rechtsakt (EN 18031): Funk-/IoT-Produkt benötigt bis zum CRA-Vollstichtag 11.12.2027 eine bestätigte RED-DA-Konformität.",
+} if {
+	input.envelope.cra_digital_security.applicable == true
+	input.context.evaluation_date < "2027-12-11"
+	object.get(input.envelope, "red_da_en18031_compliant", null) == false
+}
+
 # PPWR-001: Fehlende Verkaufsverpackungs-Materialdaten für EPR & Art. 10
 findings contains {
 	"rule_id": "PPWR-001",
@@ -254,6 +344,13 @@ findings contains {
 	not country in input.envelope.dpp_physical_circularity.weee_registered_countries
 }
 
+has_valid_human_approval if {
+	a := input.envelope.human_approval
+	a != null
+	a.approved_by != ""
+	a.approved_at_utc != ""
+}
+
 # TRUST-001: Entwurf oder Community-Nachweis ohne Freigabe darf niemals GRÜN sein (Risiko R-07)
 findings contains {
 	"rule_id": "TRUST-001",
@@ -262,4 +359,5 @@ findings contains {
 	"message": "Ungeprüfter Entwurf (Tier 0 oder Tier 3): Menschliche Prüfung und Freigabe durch den Shopbetreiber erforderlich.",
 } if {
 	input.envelope.trust_and_proofs.trust_tier in {"tier_0_unverified_draft", "tier_3_community_verified"}
+	not has_valid_human_approval
 }

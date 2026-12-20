@@ -12,12 +12,13 @@
 //! - Lokale EPR-Materialgewichts-Aggregation nach `Zielland × Materialcode` (z. B. `DE / PAP 20`).
 
 use cradipa_ports::{
-    EprCustomerType, EprMaterialBreakdown, PackagingCompliancePort, PackagingEvaluationDto,
-    PortError,
+    EprCustomerType, EprExporter, EprMaterialBreakdown, PackagingCompliancePort,
+    PackagingEvaluationDto, PortError,
 };
 use cradipa_schema::{DimensionsMm, PackagingComponent};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use thiserror::Error;
 
 /// Gesetzliche Leervolumen-Obergrenze gemäß PPWR Art. 24 (50,0 %).
@@ -78,6 +79,177 @@ pub fn single_item_fits(item: DimensionsMm, carton_inner: DimensionsMm) -> bool 
     i[0] <= c[0] && i[1] <= c[1] && i[2] <= c[2]
 }
 
+const FIT_EPS: f64 = 1e-6;
+
+#[derive(Clone, Copy)]
+struct PlacedBox {
+    x: f64,
+    y: f64,
+    z: f64,
+    dx: f64,
+    dy: f64,
+    dz: f64,
+}
+
+impl PlacedBox {
+    fn overlaps(self, other: Self) -> bool {
+        self.x < other.x + other.dx - FIT_EPS
+            && other.x < self.x + self.dx - FIT_EPS
+            && self.y < other.y + other.dy - FIT_EPS
+            && other.y < self.y + self.dy - FIT_EPS
+            && self.z < other.z + other.dz - FIT_EPS
+            && other.z < self.z + self.dz - FIT_EPS
+    }
+}
+
+fn unique_orientations(d: DimensionsMm) -> Vec<(f64, f64, f64)> {
+    let candidates = [
+        (d.l, d.w, d.h),
+        (d.l, d.h, d.w),
+        (d.w, d.l, d.h),
+        (d.w, d.h, d.l),
+        (d.h, d.l, d.w),
+        (d.h, d.w, d.l),
+    ];
+    let mut out: Vec<(f64, f64, f64)> = Vec::with_capacity(6);
+    for c in candidates {
+        if !out.iter().any(|e| {
+            (e.0 - c.0).abs() <= FIT_EPS
+                && (e.1 - c.1).abs() <= FIT_EPS
+                && (e.2 - c.2).abs() <= FIT_EPS
+        }) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn can_place_at(
+    placed: &[PlacedBox],
+    carton: (f64, f64, f64),
+    origin: (f64, f64, f64),
+    dims: (f64, f64, f64),
+) -> Option<PlacedBox> {
+    let (x, y, z) = origin;
+    let (dx, dy, dz) = dims;
+    if x + dx > carton.0 + FIT_EPS || y + dy > carton.1 + FIT_EPS || z + dz > carton.2 + FIT_EPS {
+        return None;
+    }
+    let candidate = PlacedBox {
+        x,
+        y,
+        z,
+        dx,
+        dy,
+        dz,
+    };
+    if placed.iter().any(|p| p.overlaps(candidate)) {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn collect_extreme_points(placed: &[PlacedBox]) -> Vec<(f64, f64, f64)> {
+    if placed.is_empty() {
+        return vec![(0.0, 0.0, 0.0)];
+    }
+    let mut pts: Vec<(f64, f64, f64)> = Vec::with_capacity(placed.len() * 3);
+    for p in placed {
+        pts.push((p.x + p.dx, p.y, p.z));
+        pts.push((p.x, p.y + p.dy, p.z));
+        pts.push((p.x, p.y, p.z + p.dz));
+    }
+    pts
+}
+
+fn pack_recursive(
+    items: &[DimensionsMm],
+    idx: usize,
+    carton: (f64, f64, f64),
+    placed: &mut Vec<PlacedBox>,
+    max_steps: &mut usize,
+) -> bool {
+    if idx >= items.len() {
+        return true;
+    }
+    if *max_steps == 0 {
+        return false;
+    }
+    *max_steps -= 1;
+
+    let points = collect_extreme_points(placed);
+    let orientations = unique_orientations(items[idx]);
+    for pt in points {
+        for dims in &orientations {
+            if let Some(pbox) = can_place_at(placed, carton, pt, *dims) {
+                placed.push(pbox);
+                if pack_recursive(items, idx + 1, carton, placed, max_steps) {
+                    return true;
+                }
+                placed.pop();
+            }
+        }
+    }
+    false
+}
+
+/// Prüft geometrisch in 3D (inkl. 90°-Rotationen und Mehrfachsendungen, ERR-0008),
+/// ob sämtliche Verkaufsverpackungen ohne Überlappung in den Versandkarton passen.
+#[must_use]
+pub fn items_fit_in_carton_3d(sales_boxes: &[DimensionsMm], carton_inner: DimensionsMm) -> bool {
+    if sales_boxes.is_empty() || !carton_inner.is_valid() {
+        return false;
+    }
+    for item in sales_boxes {
+        if !item.is_valid() || !single_item_fits(*item, carton_inner) {
+            return false;
+        }
+    }
+    let total_vol: f64 = sales_boxes.iter().map(|b| b.volume_cm3()).sum();
+    if total_vol > carton_inner.volume_cm3() + FIT_EPS {
+        return false;
+    }
+    if sales_boxes.len() == 1 {
+        return true;
+    }
+
+    let mut sorted: Vec<DimensionsMm> = sales_boxes.to_vec();
+    sorted.sort_by(|a, b| b.volume_cm3().total_cmp(&a.volume_cm3()));
+    let carton = (carton_inner.l, carton_inner.w, carton_inner.h);
+
+    if sorted.len() <= 8 {
+        let mut placed = Vec::with_capacity(sorted.len());
+        let mut budget = 4_096usize;
+        return pack_recursive(&sorted, 0, carton, &mut placed, &mut budget);
+    }
+
+    // Deterministische Greedy-Extreme-Point-Platzierung für große Mehrfachsendungen (> 8 Artikel)
+    let mut placed: Vec<PlacedBox> = Vec::with_capacity(sorted.len());
+    for item in &sorted {
+        let mut points = collect_extreme_points(&placed);
+        points.sort_by(|a, b| {
+            a.2.total_cmp(&b.2)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.0.total_cmp(&b.0))
+        });
+        let orientations = unique_orientations(*item);
+        let mut fit = None;
+        'outer: for pt in points {
+            for dims in &orientations {
+                if let Some(pbox) = can_place_at(&placed, carton, pt, *dims) {
+                    fit = Some(pbox);
+                    break 'outer;
+                }
+            }
+        }
+        let Some(pbox) = fit else {
+            return false;
+        };
+        placed.push(pbox);
+    }
+    true
+}
+
 /// Berechnet die Leervolumen-Quote gemäß PPWR Art. 24 für eine oder mehrere Verkaufsverpackungen.
 ///
 /// Hinweis: Bei `carton.inner_mm == None` (Direktversand im Herstellerkarton / SIOC) fällt
@@ -116,18 +288,13 @@ pub fn assess_empty_space(
         )));
     }
 
-    if sales_boxes.len() == 1 && !single_item_fits(sales_boxes[0], inner) {
+    if !items_fit_in_carton_3d(sales_boxes, inner) {
         return Err(PpwrError::DoesNotFit {
             carton_id: carton.id.clone(),
         });
     }
 
     let carton_volume_cm3 = inner.volume_cm3();
-    if products_volume_cm3 > carton_volume_cm3 {
-        return Err(PpwrError::DoesNotFit {
-            carton_id: carton.id.clone(),
-        });
-    }
 
     let empty_space_pct = ((carton_volume_cm3 - products_volume_cm3) / carton_volume_cm3) * 100.0;
 
@@ -325,6 +492,333 @@ impl PackagingCompliancePort for LocalPpwrAdapter {
     }
 }
 
+// ============================================================================
+// Nationale EPR-Export-Adapter (DE LUCID, AT ARA, FR CITEO, IT CONAI, PL BDO)
+// ============================================================================
+
+/// Prüft, ob beim grenzüberschreitenden Fernabsatz eine Warnung zur Benennung eines
+/// Bevollmächtigten nach **PPWR Art. 45** ausgegeben werden muss.
+#[must_use]
+pub fn ppwr_art45_ar_warning(
+    destination_country_iso2: &str,
+    seller_home_country_iso2: &str,
+    total_net_kg: f64,
+) -> Option<String> {
+    let dest = destination_country_iso2.trim().to_uppercase();
+    let home = seller_home_country_iso2.trim().to_uppercase();
+    if dest != home && total_net_kg > 0.0 {
+        Some(format!(
+            "PPWR Art. 45 Hinweis: Grenzüberschreitender Versand von {home} nach {dest} ({total_net_kg:.3} kg) erfordert in {dest} ggf. einen nationalen EPR-Bevollmächtigten (Authorized Representative)."
+        ))
+    } else {
+        None
+    }
+}
+
+fn map_lucid_fraction(material_code: &str) -> &'static str {
+    let upper = material_code.trim().to_uppercase();
+    if upper.starts_with("PAP") {
+        "Papier/Pappe/Karton"
+    } else if upper.starts_with("GL") {
+        "Glas"
+    } else if upper.starts_with("FE") {
+        "Eisenmetalle"
+    } else if upper.starts_with("ALU") {
+        "Aluminium"
+    } else if upper.starts_with("LDPE")
+        || upper.starts_with("HDPE")
+        || upper.starts_with("PET")
+        || upper.starts_with("PP")
+        || upper.starts_with("PS")
+        || upper.starts_with("PVC")
+        || upper.starts_with("O 07")
+    {
+        "Kunststoffe"
+    } else if upper.starts_with("C/") {
+        "Sonstige Verbundverpackungen"
+    } else {
+        "Sonstige Materialien"
+    }
+}
+
+fn map_ara_category(material_code: &str) -> &'static str {
+    let upper = material_code.trim().to_uppercase();
+    if upper.starts_with("PAP") {
+        "Papier/Karton/Pappe/Wellpappe"
+    } else if upper.starts_with("GL") {
+        "Glas (Weiss/Bunt)"
+    } else if upper.starts_with("FE") || upper.starts_with("ALU") {
+        "Metallverpackungen"
+    } else if upper.starts_with("LDPE")
+        || upper.starts_with("HDPE")
+        || upper.starts_with("PET")
+        || upper.starts_with("PP")
+        || upper.starts_with("PS")
+    {
+        "Kunststoffverpackungen"
+    } else {
+        "Sonstige Packstoffe"
+    }
+}
+
+fn map_citeo_category(material_code: &str) -> &'static str {
+    let upper = material_code.trim().to_uppercase();
+    if upper.starts_with("PAP") {
+        "Papiers-Cartons (CITEO)"
+    } else if upper.starts_with("GL") {
+        "Verre (CITEO)"
+    } else if upper.starts_with("FE") || upper.starts_with("ALU") {
+        "Acier/Aluminium (CITEO)"
+    } else if upper.starts_with("LDPE")
+        || upper.starts_with("HDPE")
+        || upper.starts_with("PET")
+        || upper.starts_with("PP")
+        || upper.starts_with("PS")
+    {
+        "Plastiques (CITEO)"
+    } else {
+        "Autres materiaux (CITEO)"
+    }
+}
+
+fn map_conai_consortium(material_code: &str) -> &'static str {
+    let upper = material_code.trim().to_uppercase();
+    if upper.starts_with("PAP") {
+        "COMIECO"
+    } else if upper.starts_with("GL") {
+        "CoReVe"
+    } else if upper.starts_with("FE") {
+        "RICREA"
+    } else if upper.starts_with("ALU") {
+        "CIAL"
+    } else if upper.starts_with("FOR") {
+        "RILEGNO"
+    } else {
+        "COREPLA"
+    }
+}
+
+fn map_bdo_code(material_code: &str) -> &'static str {
+    let upper = material_code.trim().to_uppercase();
+    if upper.starts_with("PAP") {
+        "15 01 01 (Papier i tektura)"
+    } else if upper.starts_with("GL") {
+        "15 01 07 (Szklo)"
+    } else if upper.starts_with("FE") || upper.starts_with("ALU") {
+        "15 01 04 (Metale)"
+    } else if upper.starts_with("FOR") {
+        "15 01 03 (Drewno)"
+    } else {
+        "15 01 02 (Tworzywa sztuczne)"
+    }
+}
+
+fn validate_period(period: &str) -> Result<&str, PortError> {
+    let p = period.trim();
+    if p.is_empty() {
+        return Err(PortError::InvalidInput {
+            port: "EprExporter",
+            detail: "Meldezeitraum (period) darf nicht leer sein".to_string(),
+        });
+    }
+    Ok(p)
+}
+
+fn escape_xml(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// ZSVR **LUCID** (Deutschland) EPR-Exporter (CSV & XML).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct LucidDeExporter;
+
+impl LucidDeExporter {
+    /// Erzeugt eine ZSVR-LUCID-strukturierte XML-Mengenmeldung (DE).
+    pub fn export_xml(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+        lucid_reg_id: Option<&str>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let reg = lucid_reg_id.unwrap_or("DE0000000000000-PLACEHOLDER");
+        let mut out = String::new();
+        let _ = writeln!(out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        let _ = writeln!(
+            out,
+            "<LucidMengenmeldung zeitraum=\"{}\" registrierungsnummer=\"{}\">",
+            escape_xml(p),
+            escape_xml(reg)
+        );
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let fraction = map_lucid_fraction(mat);
+            let _ = writeln!(
+                out,
+                "  <Material fraktion=\"{}\" euCode=\"{}\" masseKg=\"{kg:.3}\" />",
+                escape_xml(fraction),
+                escape_xml(mat)
+            );
+        }
+        let _ = writeln!(out, "</LucidMengenmeldung>");
+        Ok(out)
+    }
+}
+
+impl EprExporter for LucidDeExporter {
+    fn country_iso2(&self) -> &'static str {
+        "DE"
+    }
+
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let mut out = String::from(
+            "Meldezeitraum;Land;Register;EU_Materialcode;LUCID_Fraktion;Netto_Masse_kg\n",
+        );
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let _ = writeln!(
+                out,
+                "{p};DE;ZSVR-LUCID;{mat};{};{kg:.3}",
+                map_lucid_fraction(mat)
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// **ARA** (Österreich) EPR-Exporter (CSV).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AraAtExporter;
+
+impl EprExporter for AraAtExporter {
+    fn country_iso2(&self) -> &'static str {
+        "AT"
+    }
+
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let mut out = String::from(
+            "Meldezeitraum;Land;System;EU_Materialcode;ARA_Tarifkategorie;Netto_Masse_kg\n",
+        );
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let _ = writeln!(out, "{p};AT;ARA-AT;{mat};{};{kg:.3}", map_ara_category(mat));
+        }
+        Ok(out)
+    }
+}
+
+/// **CITEO** (Frankreich, AGEC / Triman) EPR-Exporter (CSV).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CiteoFrExporter;
+
+impl EprExporter for CiteoFrExporter {
+    fn country_iso2(&self) -> &'static str {
+        "FR"
+    }
+
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let mut out = String::from(
+            "Periode;Pays;EcoOrganisme;Code_Materiau_UE;Categorie_CITEO;Masse_Nette_kg\n",
+        );
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let _ = writeln!(
+                out,
+                "{p};FR;CITEO;{mat};{};{kg:.3}",
+                map_citeo_category(mat)
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// **CONAI** (Italien, Etichettatura ambientale) EPR-Exporter (CSV).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ConaiItExporter;
+
+impl EprExporter for ConaiItExporter {
+    fn country_iso2(&self) -> &'static str {
+        "IT"
+    }
+
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let mut out = String::from(
+            "Periodo;Paese;Sistema;Codice_Materiale_UE;Consorzio_CONAI;Massa_Netta_kg\n",
+        );
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let _ = writeln!(
+                out,
+                "{p};IT;CONAI;{mat};{};{kg:.3}",
+                map_conai_consortium(mat)
+            );
+        }
+        Ok(out)
+    }
+}
+
+/// **BDO** (Polen) EPR-Exporter (CSV).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct BdoPlExporter;
+
+impl EprExporter for BdoPlExporter {
+    fn country_iso2(&self) -> &'static str {
+        "PL"
+    }
+
+    fn export_declaration(
+        &self,
+        period: &str,
+        material_grams: &BTreeMap<String, f64>,
+    ) -> Result<String, PortError> {
+        let p = validate_period(period)?;
+        let mut out = String::from("Okres;Kraj;Rejestr;Kod_UE;Kod_BDO_Odpadu;Masa_Netto_kg\n");
+        for (mat, grams) in material_grams {
+            let kg = grams / 1_000.0;
+            let _ = writeln!(out, "{p};PL;BDO;{mat};{};{kg:.3}", map_bdo_code(mat));
+        }
+        Ok(out)
+    }
+}
+
+/// Liefert den passenden nationalen [`EprExporter`] für `DE`, `AT`, `FR`, `IT` oder `PL`.
+#[must_use]
+pub fn exporter_for_country(country_iso2: &str) -> Option<Box<dyn EprExporter>> {
+    match country_iso2.trim().to_uppercase().as_str() {
+        "DE" => Some(Box::new(LucidDeExporter)),
+        "AT" => Some(Box::new(AraAtExporter)),
+        "FR" => Some(Box::new(CiteoFrExporter)),
+        "IT" => Some(Box::new(ConaiItExporter)),
+        "PL" => Some(Box::new(BdoPlExporter)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,5 +931,119 @@ mod tests {
         assert!((b.commercial_grams - 100.0).abs() < 1e-6);
         assert!((b.household_grams - 100.0).abs() < 1e-6);
         assert!((ledger.total_kg("AT", "PAP 20") - 0.175).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_3d_impossible_multi_item_packing_even_when_volume_fits() {
+        let cube_box = ShippingCarton {
+            id: "CUBE-250".to_string(),
+            name: "Würfelkarton 250mm".to_string(),
+            inner_mm: Some(DimensionsMm {
+                l: 250.0,
+                w: 250.0,
+                h: 250.0,
+            }),
+            tare_grams: 150.0,
+            material_code: "PAP 20".to_string(),
+        };
+
+        // Zwei 150x150x150-mm-Würfel: Gesamtvolumen 6750 cm³ < 15625 cm³,
+        // passen aber geometrisch NICHT (150 + 150 = 300 > 250 auf jeder Achse)!
+        let two_cubes = [
+            DimensionsMm {
+                l: 150.0,
+                w: 150.0,
+                h: 150.0,
+            },
+            DimensionsMm {
+                l: 150.0,
+                w: 150.0,
+                h: 150.0,
+            },
+        ];
+        assert!(matches!(
+            assess_empty_space(&cube_box, &two_cubes),
+            Err(PpwrError::DoesNotFit { .. })
+        ));
+
+        // Ein langes Kabel (400mm) + kleines Teil in 250mm Karton -> unmöglich
+        let long_item = [
+            DimensionsMm {
+                l: 400.0,
+                w: 20.0,
+                h: 20.0,
+            },
+            DimensionsMm {
+                l: 50.0,
+                w: 50.0,
+                h: 50.0,
+            },
+        ];
+        assert!(matches!(
+            assess_empty_space(&cube_box, &long_item),
+            Err(PpwrError::DoesNotFit { .. })
+        ));
+
+        // Zwei gedrehte Boxen (100x200x80) passen exakt nebeneinander in 200x200x100!
+        let flat_box = ShippingCarton {
+            id: "FLAT-200".to_string(),
+            name: "Flachkarton".to_string(),
+            inner_mm: Some(DimensionsMm {
+                l: 200.0,
+                w: 200.0,
+                h: 100.0,
+            }),
+            tare_grams: 90.0,
+            material_code: "PAP 20".to_string(),
+        };
+        let two_fitting = [
+            DimensionsMm {
+                l: 100.0,
+                w: 200.0,
+                h: 80.0,
+            },
+            DimensionsMm {
+                l: 80.0,
+                w: 100.0,
+                h: 200.0,
+            },
+        ];
+        let eval = assess_empty_space(&flat_box, &two_fitting).unwrap();
+        assert!(eval.compliant_art24);
+        assert!((eval.empty_space_pct - 20.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn exports_national_epr_declarations_for_de_at_fr_it_pl_and_art45_warning() {
+        let mut mats = BTreeMap::new();
+        mats.insert("PAP 20".to_string(), 1_250.0);
+        mats.insert("LDPE 04".to_string(), 80.0);
+
+        for (code, expected_marker) in [
+            ("DE", "ZSVR-LUCID"),
+            ("AT", "ARA-AT"),
+            ("FR", "CITEO"),
+            ("IT", "COMIECO"),
+            ("PL", "15 01 01"),
+        ] {
+            let exporter = exporter_for_country(code).expect("Exporter muss existieren");
+            assert_eq!(exporter.country_iso2(), code);
+            let csv = exporter.export_declaration("2027-Q1", &mats).unwrap();
+            assert!(
+                csv.contains(expected_marker),
+                "Exporter {code} fehlte Marker '{expected_marker}': {csv}"
+            );
+            assert!(csv.contains("1.250"));
+        }
+
+        let xml = LucidDeExporter
+            .export_xml("2027-Q1", &mats, Some("DE1234567890123"))
+            .unwrap();
+        assert!(xml.contains("<LucidMengenmeldung"));
+        assert!(xml.contains("DE1234567890123"));
+        assert!(xml.contains("Papier/Pappe/Karton"));
+
+        assert!(ppwr_art45_ar_warning("FR", "AT", 1.25).is_some());
+        assert!(ppwr_art45_ar_warning("AT", "AT", 1.25).is_none());
     }
 }

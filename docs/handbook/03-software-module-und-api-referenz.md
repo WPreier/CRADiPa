@@ -5,7 +5,7 @@ Lizenz: Apache License, Version 2.0 (siehe LICENSE)
 Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 -->
 
-# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.11.0`)
+# 03 – Komplette Software-, Modul- & API-Referenz (`CRADiPa v0.13.0`)
 
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
@@ -33,13 +33,13 @@ Dieses Dokument beschreibt **jedes einzelne Software-Modul** im Repository `WPre
 | **14** | `crates/cradipa-wasm/` | **Echtes WebAssembly-Verifier-Modul (`wasm32-unknown-unknown`, ADR-0015 / WP 3.2):** `cdylib`+`rlib` für Offline-Ed25519/SD-JWT-, ZK- & GTIN-Verifikation direkt im Browser (CI-geprüft!). | JSON-WASM-API (`verify_sd_jwt_for_browser`, `verify_zk_proof_for_browser`, `verify_gtin_for_browser`) | Beliebige Web-/WASM-Runtimes |
 | **15** | `crates/cradipa-mcp/` | Reiner Rust **Model Context Protocol (MCP, JSON-RPC 2.0)** Router + Stdio-Binary (`cradipa-mcp`). Exponiert `cradipa_validate_gtin`, `cradipa_evaluate_product`, `cradipa_assess_ppwr_carton`, `cradipa_generate_dpp_qr`. | JSON-RPC 2.0 über `cradipa-ports` | Beliebige KI-Clients, IDE-Agenten, Automations-Tools |
 | **16** | `crates/cradipa-edge/` | Lokaler **Axum HTTP/JSON Edge-Agent** (`cradipa-edge`) inkl. Pure-Rust **`HttpExternalProxy`** (`ADR-0017`). Injiziert alle Ports, erzwingt `CR-01`/`CR-02` Fail-Closed-Start & `PPC-CRADIPA-v1` HMAC, und stellt private API, Live-PPCShop-Sync, `ppc-sealservice`-Verankerung, Zero-Plaintext Public-Passport, SD-JWT, EUBW-Trust, ZK-Prove/-Verify, Shopify-Webhooks, Monitoring-Scan & ENISA-SRP-Entwurf, GS1 Digital Link Resolver & HTTP-MCP-Proxy bereit. | REST/JSON + GS1 + Webhooks + HTTP-MCP + `ExternalProxyPort` | Reverse-Proxy (Nginx/Caddy/Traefik), Docker (`compose.yml`), Windows-Dienst |
-| **Web** | `web/passport-widget/` | `<cradipa-passport>` Vanilla-JS ES Module Web Component (Shadow DOM, strikte CSP `style-src 'self'` ohne Inline-Styles via `cradipa-passport.css`, Zero-Tracking, WCAG 2.1 AA / BFSG, **alle 11 EU-Länder** & **„Krypto & ZK"-Prüf-Tab**) + `demo.html`. | `GET /api/v1/public/passport/{gtin}`, `POST /api/v1/verify/...`, `POST /api/v1/zk/verify` | Beliebiges Shop-Theme (PPCShop, Shopify, Shopware 6, WooCommerce, JTL, HTML) |
+| **Web** | `web/passport-widget/` & `web/edge-dashboard/` | `<cradipa-passport>` Web Component (strikte CSP `style-src 'self'`, 2027-Blöcke EmpCo/Data Act/AI Act/MaschinenVO, Offline-WASM, WCAG 2.1 AA) + lokales KMU-Admin-Dashboard `web/edge-dashboard/` (SKU-Ampel, Approval, Lieferantenanfrage, ENISA-SRP, EPR-Exporte, Audit-Log). | `GET /api/v1/public/passport/{gtin}`, `/approve`, `/supplier-request`, `/epr/export/{country}`, `/audit-log` | Beliebiges Shop-Theme & lokaler Browser |
 
 ---
 
-## 2. Das aktive EU-Regelwerk (`policies/eu-core.rego`, Stand `eu-core-2026.12`)
+## 2. Das aktive EU-Regelwerk (`policies/eu-core.rego`, Stand `eu-core-2026.12.2`)
 
-Jedes Produkt wird gegen aktuell **19 deklarative, einzeln getestete EU- & Länder-Regeln** geprüft (vollständige Abdeckung aller 11 analysierten EU-Märkte `DE`, `AT`, `FR`, `IT`, `ES`, `NL`, `BE`, `PL`, `SE`, `DK`, `GR`):
+Jedes Produkt wird stichtagsabhängig (`evaluation_date`) gegen aktuell **26 deklarative, einzeln getestete EU- & Länder-Regeln** geprüft (inkl. 2027-Gesetze `MACH-2027-01`, `BAT-2027-DD-01`, `AI-ACT-01`, `DATA-ACT-01`, `EMPCO-01/02`, `RED-DA-01` sowie dokumentierter menschlicher Freigabe `human_approval` für `TRUST-001`):
 
 | Regel-ID | Rechtsrahmen | Ampel | Prüfkriterium |
 | :--- | :--- | :---: | :--- |
@@ -89,6 +89,12 @@ Jedes Produkt wird gegen aktuell **19 deklarative, einzeln getestete EU- & Länd
 | `POST /api/v1/zk/verify` | Verifiziert einen `ZkProofEnvelope` über `ZkVerifierPort` in < 1 ms (ohne Zugriff auf private Zeugen). | Öffentlich / Prüfer |
 | `POST /api/v1/ppwr/assess` | Berechnet PPWR Art. 24 Leervolumen-Quote für Karton + Verkaufsverpackungen. | Intern / Packtisch |
 | `POST /api/v1/epr/record` & `GET /api/v1/epr/summary?period=2027` | Verbucht Verpackungsmassen je Zielland × Materialcode und aggregiert sie für LUCID/ARA/CITEO/CONAI/BDO. | Intern (Lokal) |
+| `GET /api/v1/epr/export/{country}?period=2027&format=csv\|xml` | Erzeugt fertige nationale EPR-Meldungen (`DE` LUCID CSV/XML, `AT` ARA, `FR` CITEO, `IT` CONAI, `PL` BDO) inkl. `X-PPWR-Art45-Warning` bei grenzüberschreitendem Versand. | Intern (`SD-01` HMAC) |
+| `POST /api/v1/products/{gtin}/approve` | Dokumentiert eine menschliche Compliance-Freigabe (`HumanApprovalRecord`), entfernt `TRUST-001` und protokolliert im Audit-Log. | Intern (`SD-01` HMAC) |
+| `POST /api/v1/products/{gtin}/supplier-request` | Generiert strukturierte DE/EN-Lieferantenanfragen aus allen offenen Policy-Befunden für das Produkt. | Intern (`SD-01` HMAC) |
+| `GET /api/v1/audit-log` | Liefert das lokale Compliance-Audit-Log (filterbar nach `gtin` und `action`). | Intern (`SD-01` HMAC) |
+| `POST /api/v1/attestations/revoke` & `GET /api/v1/status-list` | Widerruft SD-JWT-Attestate (inkl. abgeleiteter selektiver Präsentationen) und stellt die kompakte Widerrufs-Statusliste bereit. | Intern (`SD-01` HMAC) |
+| `GET /metrics` | Liefert OpenMetrics-/Prometheus-Kennzahlen (Anfragen, Auth-Fehler, Freigaben, Widerrufe, EPR-Exporte, Vault-Zähler). | Intern (`SD-01` HMAC) |
 | `GET /api/v1/monitoring/scan` | Vergleicht alle lokal im `ComplianceVault` gespeicherten Produkte lokal gegen alle injizierten `AdvisoryFeedSource`-Feeds (CSAF, KEV, EU Safety Gate) inkl. OpenVEX-Falschalarm-Unterdrückung. | Intern (Lokal – Zero Catalog Leakage) |
 | `POST /api/v1/monitoring/enisa-draft` | Erzeugt über `IncidentReportExporter` einen strukturierten ENISA-SRP-Meldeentwurf (CRA Art. 14) mit exakten 24h-, 72h- und 14d-UTC-Fristen. | Intern (Lokal / Melde-Assistent) |
 | `GET /01/{gtin14}` | **GS1 Digital Link Resolver** – liefert HTML für Browser oder JSON für Scanner (`Accept: application/json`). | Öffentlich |
@@ -175,6 +181,8 @@ cargo run --package cradipa-zk --bin cradipa-verify -- sd-jwt attestation.jwt <P
 | `CRADIPA_ISSUER_DID` | `did:key:ed25519:<pubkey>` | Aussteller-DID für SD-JWT-Attestate (z. B. `did:web:mein-shop.at`) |
 | `CRADIPA_ENV` | `development` | Laufzeitumgebung (`development` \| `production`); `production` erzwingt `CR-01` (`CRADIPA_HMAC_CLIENTS`) & `CR-02` (`CRADIPA_ISSUER_SEED_HEX`) |
 | `CRADIPA_ISSUER_SEED_HEX` | *(Pflicht in `production`, `CR-02`)* | 64-Zeichen-Hex-Seed für den Ed25519-Aussteller-Schlüssel (in Produktion aus KMS/HSM!) |
+| `CRADIPA_ISSUER_PREVIOUS_PUBLIC_KEYS_HEX` | *(optional, Key-Rotation)* | Kommagetrennte 64-Zeichen-Hex-Public-Keys (Grace-Period) für `Ed25519KeyRingVerifier` |
+| `CRADIPA_PROXY_ALLOWLIST` | `127.0.0.1,::1` | Kommagetrennte erlaubte Hosts/IPs/CIDRs für `HttpExternalProxy` (SSRF-Schutz) |
 | `CRADIPA_HMAC_CLIENTS` | *(Pflicht in `production` / Nicht-Loopback, `CR-01`)* | Kommagetrennte Client-Liste `client_id=<64+hex>,...` (≥ 32 Byte je Secret) für `PPC-CRADIPA-v1` HMAC |
 | `CRADIPA_EXTRA_POLICY_DIR` | *(optional, `CR-07`)* | Zusätzliches Verzeichnis mit eigenen `.rego`-Regelpaketen (z. B. `ppc.rego`), das neben `eu-core.rego` geladen wird |
 | `CRADIPA_SEAL_SERVICE_URL` | *(optional, `SD-08`/`CR-03`)* | Basis-URL für `ppc-sealservice` via `HttpExternalProxy` (z. B. `http://127.0.0.1:8090` oder lokaler TLS/mTLS-Sidecar) |

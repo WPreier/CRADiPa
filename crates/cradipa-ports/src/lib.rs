@@ -15,7 +15,10 @@
 //! austauschbar – sowohl durch alternative Rust-Adapter als auch durch interne Proxy-Services
 //! (HTTP/JSON) oder MCP-Brücken.
 
-use cradipa_schema::{ComplianceEnvelope, DimensionsMm};
+use cradipa_schema::{
+    AiActScope, ComplianceEnvelope, DataActIotInfo, DimensionsMm, EmpcoConsumerInfo,
+    MachineryRegulationInfo,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -330,6 +333,38 @@ pub struct PublicPassportDto {
     pub ppwr: PublicPpwrSummary,
     /// Öffentliche GPSR-Pflichtangaben.
     pub gpsr: PublicGpsrSummary,
+    /// Optionale EmpCo- & Right-to-Repair-Verbraucherinfos (EU 2024/825, EU 2024/1799).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empco: Option<EmpcoConsumerInfo>,
+    /// Optionale EU-Data-Act-IoT-Datenzugangsangaben (EU 2023/2854 Art. 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_act: Option<DataActIotInfo>,
+    /// Optionale Angaben zur Maschinenverordnung (EU 2023/1230).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machinery: Option<MachineryRegulationInfo>,
+    /// Optionale Einordnung nach der EU-KI-Verordnung (EU 2024/1689).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_act_scope: Option<AiActScope>,
+}
+
+/// Revisionssicherer Eintrag im lokalen Compliance-Audit-Log (z. B. Human-Approval,
+/// Attestierungs-Widerruf, Lieferantenanfrage oder EPR-Export).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditLogEntry {
+    /// Zeitstempel in UTC (RFC 3339, z. B. `2026-12-21T10:00:00Z`).
+    pub timestamp_utc: String,
+    /// Handelnde Person oder Systemkennung (z. B. `wolfgang.preier`, `cradipa-edge`).
+    pub actor: String,
+    /// Maschinenlesbare Aktion (z. B. `human_approval`, `attestation_revoked`, `epr_export`).
+    pub action: String,
+    /// Optional betroffene Produkt-GTIN.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gtin: Option<String>,
+    /// Kurzbeschreibung der durchgeführten Maßnahme.
+    pub detail: String,
+    /// Optionaler SHA-256-Nachweis-Hash (z. B. EU-DoC oder Attestat-Digest).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_sha256: Option<String>,
 }
 
 /// Öffentliche CRA-Angaben für die Produktdetailseite.
@@ -457,6 +492,21 @@ pub trait ComplianceVault: Send + Sync {
                 (country, converted)
             })
             .collect())
+    }
+
+    /// Listet alle gespeicherten EPR-Einzelbuchungen (u. a. für 10-Jahres-Backup & Audit-Export).
+    fn list_epr_entries(&self) -> Result<Vec<EprShipmentRecord>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// Hängt einen unveränderlichen Eintrag an das lokale Compliance-Audit-Log an.
+    fn append_audit_entry(&self, _entry: AuditLogEntry) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    /// Gibt alle gespeicherten Audit-Log-Einträge in chronologischer Einfügereihenfolge zurück.
+    fn list_audit_entries(&self) -> Result<Vec<AuditLogEntry>, PortError> {
+        Ok(Vec::new())
     }
 }
 

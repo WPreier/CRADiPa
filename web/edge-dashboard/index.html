@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!--
+  SPDX-License-Identifier: Apache-2.0
+  Copyright 2026 Wolfgang Preier & Antigravity (AI Co-Author)
+  Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
+  Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
+-->
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*;" />
+  <title>CRADiPa Edge – KMU Compliance-Dashboard</title>
+  <link rel="stylesheet" href="./dashboard.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>CRADiPa Edge – KMU Compliance-Dashboard</h1>
+      <p class="subtitle">CRA · DPP/ESPR · BatterieVO · PPWR/EPR · GPSR · EmpCo · EU Data Act · AI Act</p>
+    </div>
+    <div class="connection-bar">
+      <label for="edge-url">Edge-Agent URL</label>
+      <input id="edge-url" type="url" value="http://127.0.0.1:8787" />
+      <button id="btn-refresh" type="button" class="btn btn-primary">Verbinden &amp; Laden</button>
+      <span id="health-badge" class="badge badge-neutral" role="status">Nicht verbunden</span>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="panel" aria-labelledby="sec-skus">
+      <div class="panel-header">
+        <h2 id="sec-skus">1. Produkt-Compliance-Ampel (SKU-Übersicht)</h2>
+        <div class="filters">
+          <label for="eval-country">Zielland</label>
+          <select id="eval-country">
+            <option value="DE" selected>DE</option>
+            <option value="AT">AT</option>
+            <option value="FR">FR</option>
+            <option value="IT">IT</option>
+            <option value="PL">PL</option>
+          </select>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>GTIN</th>
+              <th>Produkt</th>
+              <th>Ampel</th>
+              <th>Offene Befunde</th>
+              <th>Freigabe</th>
+              <th>Aktionen</th>
+            </tr>
+          </thead>
+          <tbody id="sku-tbody">
+            <tr><td colspan="6" class="muted">Auf „Verbinden &amp; Laden“ klicken, um Produkte vom lokalen Edge-Agent abzurufen.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="grid-two">
+      <section class="panel" aria-labelledby="sec-approve">
+        <h2 id="sec-approve">2. Dokumentierte Human-Approval-Freigabe (R-07)</h2>
+        <form id="approve-form" class="form-grid">
+          <label for="approve-gtin">GTIN</label>
+          <input id="approve-gtin" required placeholder="4023125030574" />
+          <label for="approve-actor">Freigegeben durch</label>
+          <input id="approve-actor" required placeholder="Name / Rolle" />
+          <label for="approve-sha">Nachweis SHA-256 (optional, z. B. EU-DoC)</label>
+          <input id="approve-sha" placeholder="64 Hex-Zeichen" />
+          <label for="approve-notes">Notiz</label>
+          <input id="approve-notes" placeholder="EU-DoC & Support-Frist geprüft" />
+          <button type="submit" class="btn btn-primary">Freigabe speichern &amp; im Audit-Log protokollieren</button>
+        </form>
+        <pre id="approve-output" class="output" aria-live="polite"></pre>
+      </section>
+
+      <section class="panel" aria-labelledby="sec-supplier">
+        <h2 id="sec-supplier">3. 1-Klick-Lieferantenanfrage (DE / EN)</h2>
+        <div class="inline-form">
+          <label for="supplier-gtin">GTIN</label>
+          <input id="supplier-gtin" placeholder="4023125030574" />
+          <button id="btn-supplier" type="button" class="btn btn-secondary">Anfrage generieren</button>
+        </div>
+        <pre id="supplier-output" class="output" aria-live="polite"></pre>
+      </section>
+    </div>
+
+    <div class="grid-two">
+      <section class="panel" aria-labelledby="sec-enisa">
+        <h2 id="sec-enisa">4. CRA Art. 14 – ENISA-SRP 24h / 72h / 14d Assistent</h2>
+        <form id="enisa-form" class="form-grid">
+          <label for="enisa-gtin">Betroffene GTIN</label>
+          <input id="enisa-gtin" required placeholder="4023125030574" />
+          <label for="enisa-cve">CVE / Vorfallskennung</label>
+          <input id="enisa-cve" required placeholder="CVE-2026-00001" />
+          <label for="enisa-detected">Kenntniserlangung (UTC RFC 3339)</label>
+          <input id="enisa-detected" required />
+          <label for="enisa-summary">Kurzbeschreibung</label>
+          <input id="enisa-summary" required placeholder="Aktiv ausgenutzte Schwachstelle in Firmware" />
+          <button type="submit" class="btn btn-danger">ENISA-SRP-Entwurf &amp; Fristen berechnen</button>
+        </form>
+        <pre id="enisa-output" class="output" aria-live="polite"></pre>
+      </section>
+
+      <section class="panel" aria-labelledby="sec-epr">
+        <h2 id="sec-epr">5. Nationale EPR-Meldungen (DE / AT / FR / IT / PL)</h2>
+        <div class="form-grid">
+          <label for="epr-period">Periode (z. B. 2027 oder 2027-02)</label>
+          <input id="epr-period" value="2027" />
+          <label for="epr-home">Händler-Sitzland (PPWR Art. 45 Check)</label>
+          <input id="epr-home" value="AT" maxlength="2" />
+          <label for="epr-lucid">LUCID-Reg.-Nr. (nur DE XML)</label>
+          <input id="epr-lucid" value="DE0000000000000" />
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-secondary" data-epr="DE:xml">DE LUCID (XML)</button>
+          <button type="button" class="btn btn-secondary" data-epr="DE:csv">DE LUCID (CSV)</button>
+          <button type="button" class="btn btn-secondary" data-epr="AT:csv">AT ARA (CSV)</button>
+          <button type="button" class="btn btn-secondary" data-epr="FR:csv">FR CITEO (CSV)</button>
+          <button type="button" class="btn btn-secondary" data-epr="IT:csv">IT CONAI (CSV)</button>
+          <button type="button" class="btn btn-secondary" data-epr="PL:csv">PL BDO (CSV)</button>
+        </div>
+        <pre id="epr-output" class="output" aria-live="polite"></pre>
+      </section>
+    </div>
+
+    <section class="panel" aria-labelledby="sec-audit">
+      <div class="panel-header">
+        <h2 id="sec-audit">6. Compliance-Audit-Log</h2>
+        <button id="btn-reload-audit" type="button" class="btn btn-secondary">Audit-Log aktualisieren</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Zeitstempel (UTC)</th>
+              <th>Akteur</th>
+              <th>Aktion</th>
+              <th>GTIN</th>
+              <th>Detail</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody">
+            <tr><td colspan="5" class="muted">Noch keine Audit-Einträge geladen.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    CRADiPa Edge Dashboard (Apache-2.0) · 100 % lokal · Zero-Tracking · Striktes CSP (<code>style-src 'self'</code>, <code>script-src 'self'</code>)
+  </footer>
+  <script type="module" src="./dashboard.js"></script>
+</body>
+</html>

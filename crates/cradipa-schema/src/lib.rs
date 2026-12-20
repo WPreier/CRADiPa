@@ -4,10 +4,12 @@
 //
 // Lizenziert unter der Apache License, Version 2.0 (siehe LICENSE).
 
-//! Normatives Rust-Datenmodell für das **CRADiPa Compliance Envelope (CCE v0.1)**.
+//! Normatives Rust-Datenmodell für das **CRADiPa Compliance Envelope (CCE v0.2, rückwärtskompatibel zu v0.1)**.
 //!
 //! Verknüpft CRA (SBOM/VEX/CE), Digitalen Produktpass (ESPR/BatterieVO/EN 18219),
-//! PPWR (Verpackungs-BOM/EPR) und GPSR in einer strikt typisierten Struktur.
+//! PPWR (Verpackungs-BOM/EPR), GPSR sowie die 2026/2027-Erweiterungen (EmpCo/R2R,
+//! EU Data Act, MaschinenVO EU 2023/1230, KI-VO, RED-DA EN 18031 und menschliche Freigabe)
+//! in einer strikt typisierten Struktur.
 
 pub mod gtin;
 
@@ -15,14 +17,22 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-/// Aktuell unterstützte CCE-Schema-Version.
-pub const CCE_VERSION: &str = "0.1.0";
+/// Aktuelle CCE-Schema-Version (`0.2.0`).
+pub const CCE_VERSION: &str = "0.2.0";
+
+/// Weiterhin vollständig unterstützte Vorgänger-Schema-Version (`0.1.0`).
+pub const CCE_VERSION_V01: &str = "0.1.0";
+
+/// Alle von diesem Schema-Crate unterstützten CCE-Versionen.
+pub const SUPPORTED_CCE_VERSIONS: &[&str] = &[CCE_VERSION_V01, CCE_VERSION];
 
 /// Fehler bei der Validierung eines `ComplianceEnvelope`.
 #[derive(Debug, Error)]
 pub enum SchemaError {
     /// Ungültige Schema-Version.
-    #[error("Nicht unterstützte envelope_version '{0}', erwartet '{CCE_VERSION}'")]
+    #[error(
+        "Nicht unterstützte envelope_version '{0}', erwartet '{CCE_VERSION_V01}' oder '{CCE_VERSION}'"
+    )]
     UnsupportedVersion(String),
     /// Ungültiges URN-Präfix der Envelope-ID.
     #[error("Envelope-ID '{0}' muss mit 'urn:cradipa:cce:' beginnen")]
@@ -49,12 +59,15 @@ pub enum SchemaError {
     /// Ungültige Verpackungsabmessungen oder -masse.
     #[error("Ungültiger Verpackungswert: {0}")]
     InvalidPackagingValue(String),
+    /// Unvollständiger oder ungültiger menschlicher Freigabe-Nachweis.
+    #[error("Ungültiger Freigabe-Datensatz (human_approval): {0}")]
+    InvalidApproval(String),
 }
 
-/// Hauptcontainer: CRADiPa Compliance Envelope (CCE v0.1).
+/// Hauptcontainer: CRADiPa Compliance Envelope (CCE v0.2, kompatibel zu v0.1).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComplianceEnvelope {
-    /// SemVer der Envelope-Spezifikation (`0.1.0`).
+    /// SemVer der Envelope-Spezifikation (`0.1.0` oder `0.2.0`).
     pub envelope_version: String,
     /// Eindeutige URN (`urn:cradipa:cce:...`).
     pub id: String,
@@ -72,12 +85,33 @@ pub struct ComplianceEnvelope {
     pub gpsr_safety: GpsrSafety,
     /// Vertrauensstufe, VC und optionaler ZK-Proof.
     pub trust_and_proofs: TrustAndProofs,
+    /// Optionaler menschlicher Freigabe-Nachweis für Tier-0-/Tier-3-Entwürfe (CCE v0.2 / R-07).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub human_approval: Option<HumanApprovalRecord>,
+    /// Optionale Verbraucherangaben nach EmpCo (EU 2024/825) und Right-to-Repair (EU 2024/1799).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empco_consumer_info: Option<EmpcoConsumerInfo>,
+    /// Optionale Angaben nach EU Data Act (EU 2023/2854 Art. 3 Abs. 1) für vernetzte Produkte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_act_iot: Option<DataActIotInfo>,
+    /// Optionale Angaben zur Maschinenverordnung (EU 2023/1230, ab 20.01.2027).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machinery_reg_2023_1230: Option<MachineryRegulationInfo>,
+    /// Optionale KI-VO-Einordnung (EU 2024/1689).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_act_scope: Option<AiActScope>,
+    /// Optionale Bestätigung der BatterieVO-Art.-48-Sorgfaltspflicht (Stichtag 18.08.2027).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_due_diligence_2027_08: Option<bool>,
+    /// Optionale Bestätigung der RED-DA-Übergangskonformität (EN 18031 bis 11.12.2027).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub red_da_en18031_compliant: Option<bool>,
 }
 
 impl ComplianceEnvelope {
     /// Führt strukturelle und regulatorische Basis-Validierungen am Envelope durch.
     pub fn validate(&self) -> Result<(), SchemaError> {
-        if self.envelope_version != CCE_VERSION {
+        if !SUPPORTED_CCE_VERSIONS.contains(&self.envelope_version.as_str()) {
             return Err(SchemaError::UnsupportedVersion(
                 self.envelope_version.clone(),
             ));
@@ -101,6 +135,18 @@ impl ComplianceEnvelope {
             return Err(SchemaError::InvalidPackagingValue(
                 "Abmessungen (l, w, h) müssen > 0 sein".to_string(),
             ));
+        }
+        if let Some(approval) = &self.human_approval {
+            if approval.approved_by.trim().is_empty() {
+                return Err(SchemaError::InvalidApproval(
+                    "approved_by darf nicht leer sein".to_string(),
+                ));
+            }
+            if approval.approved_at_utc.trim().is_empty() {
+                return Err(SchemaError::InvalidApproval(
+                    "approved_at_utc darf nicht leer sein".to_string(),
+                ));
+            }
         }
 
         Ok(())
@@ -437,6 +483,88 @@ pub enum AttestationMode {
     ZkSp1Verified,
     /// Zero-Knowledge-Beweis via Noir.
     ZkNoirVerified,
+}
+
+/// Dokumentierte menschliche Prüfung und Freigabe eines Compliance-Datensatzes (CCE v0.2 / R-07).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HumanApprovalRecord {
+    /// Name oder interne Kennung der freigebenden Person.
+    pub approved_by: String,
+    /// Freigabezeitpunkt in UTC (RFC 3339, z. B. `2026-12-21T10:00:00Z`).
+    #[serde(alias = "approved_at")]
+    pub approved_at_utc: String,
+    /// Optionaler SHA-256-Hash des geprüften Nachweisdokuments (z. B. EU-DoC, Hersteller-PDF).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_sha256: Option<String>,
+    /// Optionale Freigabenotiz.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+}
+
+/// Verbraucherinformationen gemäß EmpCo (EU 2024/825) & Right-to-Repair (EU 2024/1799).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmpcoConsumerInfo {
+    /// Freiwillige Haltbarkeitsgarantie in Monaten (für harmonisiertes EU-Garantielabel).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warranty_label_months: Option<u16>,
+    /// Mindestzeitraum garantierter Software- und Sicherheitsupdates in Monaten.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software_update_period_months: Option<u16>,
+    /// URI zu Reparaturinformationen / Europäischem Reparaturformular (R2R).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair_info_uri: Option<String>,
+    /// Sind etwaige Nachhaltigkeits-/Umweltaussagen durch unabhängigen Nachweis belegt?
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sustainability_claim_verified: Option<bool>,
+}
+
+/// Vorvertragliche IoT-Datenzugangsangaben gemäß EU Data Act (EU 2023/2854 Art. 3 Abs. 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataActIotInfo {
+    /// Ist das Produkt ein vernetztes Produkt im Sinne des EU Data Act?
+    pub connected_product: bool,
+    /// Kategorien der erzeugten Produktdaten (z. B. Telemetrie, Energieverbrauch).
+    #[serde(default)]
+    pub generated_data_categories: Vec<String>,
+    /// URI zu Anleitung/Endpunkt für den Nutzer-Datenzugang.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_data_access_uri: Option<String>,
+    /// Hinweis zum Speicherort (z. B. `on_device`, `eu_cloud`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_storage_location: Option<String>,
+}
+
+/// Angaben zur EU-Maschinenverordnung (EU 2023/1230, anwendbar ab 20.01.2027).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineryRegulationInfo {
+    /// Fällt das Produkt unter die Maschinenverordnung (z. B. 3D-Drucker, CNC, Laser)?
+    pub applicable: bool,
+    /// Liegt eine digitale Betriebsanleitung (Art. 10 Abs. 7) vor?
+    #[serde(default)]
+    pub digital_manual_available: bool,
+    /// Optionale URI zur digitalen Betriebsanleitung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digital_manual_uri: Option<String>,
+    /// Liegt der CE-/Konformitätsnachweis nach VO (EU) 2023/1230 vor?
+    #[serde(default)]
+    pub ce_evidence_available: bool,
+}
+
+/// Einordnung nach der EU-KI-Verordnung (EU 2024/1689).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiActScope {
+    /// Kein KI-System im Anwendungsbereich der KI-VO.
+    None,
+    /// KI-System mit Transparenzpflichten (Art. 50 KI-VO, z. B. Chatbot/synthetische Inhalte).
+    #[serde(rename = "transparency_art50")]
+    TransparencyArt50,
+    /// Eigenständiges Hochrisiko-KI-System nach Anhang III (Frist 02.12.2027 / Digital Omnibus).
+    #[serde(rename = "high_risk_annex3")]
+    HighRiskAnnex3,
+    /// Eingebettete KI-Sicherheitskomponente in reguliertem Produkt nach Anhang I (Frist 02.08.2028).
+    #[serde(rename = "embedded_annex1")]
+    EmbeddedAnnex1,
 }
 
 /// Prüft, ob ein ISO-2-Ländercode zu den 27 EU-Mitgliedstaaten oder EWR (IS, LI, NO) gehört.

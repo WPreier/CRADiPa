@@ -11,6 +11,7 @@
 //! - `CRADIPA_ENV`: Laufzeitumgebung (`development` | `production`; Standard: `development`)
 //! - `CRADIPA_HMAC_CLIENTS`: SD-01 HMAC-Clients (`client_id=<64+hex>,...`; Pflicht bei Produktion oder Nicht-Loopback)
 //! - `CRADIPA_ISSUER_SEED_HEX`: 32-Byte-Ed25519-Seed als 64 Hex-Zeichen (Pflicht bei `CRADIPA_ENV=production`)
+//! - `CRADIPA_ISSUER_PREVIOUS_PUBLIC_KEYS_HEX`: Optionale kommagetrennte 64-Hex-Public-Keys (Grace-Period für Key-Rotation)
 //! - `CRADIPA_EXTRA_POLICY_DIR`: Optionales Verzeichnis für zusätzliche `.rego`-Regelpakete (z. B. `ppc.rego`)
 //! - `CRADIPA_SEAL_SERVICE_URL`: Optionale Basis-URL für `ppc-sealservice` (`http://...`, aktiviert `PpcSealServiceProxy`)
 //! - `CRADIPA_SEAL_CLIENT_ID` / `CRADIPA_SEAL_SECRET_HEX`: Optionale SD-01-Zugangsdaten für `ppc-sealservice`
@@ -23,12 +24,14 @@
 
 use cradipa_connectors::{JsonCatalogAdapter, PpcShopCatalogSource};
 use cradipa_crypto::{
-    Ed25519IssuerKey, NoOpSealAnchor, PpcSealServiceProxy, Sd01ClientCredentials, Sd01HmacVerifier,
-    SdJwtAttestationEngine, StaticTrustAnchorRegistry, parse_clients_env,
+    Ed25519IssuerKey, Ed25519KeyRingVerifier, NoOpSealAnchor, PpcSealServiceProxy,
+    RevocationStatusList, Sd01ClientCredentials, Sd01HmacVerifier, SdJwtAttestationEngine,
+    StaticTrustAnchorRegistry, parse_clients_env,
 };
 use cradipa_dpp::{QrDataCarrierAdapter, StaticDppRegistryProxy};
 use cradipa_edge::{
-    EdgeSecurityConfig, EdgeServices, HttpExternalProxy, build_router, validate_startup_security,
+    EdgeMetrics, EdgeSecurityConfig, EdgeServices, HttpExternalProxy, build_router,
+    export_vault_backup, restore_vault_backup, validate_startup_security,
 };
 use cradipa_mcp::McpRouter;
 use cradipa_monitor::EnisaSrpExporter;
@@ -44,12 +47,38 @@ use cradipa_vault::{InMemoryVault, JsonFileVault};
 use cradipa_zk::CommitAndAttestZkBackend;
 use std::env;
 use std::fs;
+use std::path::Path;
 use std::process;
 use std::sync::Arc;
+
+fn warn_if_vault_permissions_open(backend: &str, path: &str) {
+    if backend == "memory" || !Path::new(path).exists() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(path) {
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                eprintln!(
+                    "SICHERHEITSHINWEIS: Vault-Datei '{path}' hat zu offene Dateirechte ({mode:03o}). Empfohlen: chmod 600 '{path}' + Vollverschlüsselung (LUKS/FileVault)."
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        println!(
+            "Sicherheitshinweis ({backend}): Für Vault-Datei '{path}' restriktive NTFS-Zugriffsrechte und Laufwerksverschlüsselung (BitLocker) sicherstellen."
+        );
+    }
+}
 
 fn build_vault_from_env() -> Arc<dyn ComplianceVault> {
     let backend = env::var("CRADIPA_VAULT_BACKEND").unwrap_or_else(|_| "memory".to_string());
     let path = env::var("CRADIPA_VAULT_PATH").unwrap_or_else(|_| "cradipa-vault.db".to_string());
+    warn_if_vault_permissions_open(&backend, &path);
 
     match backend.as_str() {
         "json" => Arc::new(
@@ -163,8 +192,82 @@ fn proxy_allowlist() -> Result<String, String> {
     }
 }
 
+fn handle_cli_subcommand(args: &[String]) -> bool {
+    let Some(cmd) = args.get(1).map(String::as_str) else {
+        return false;
+    };
+    match cmd {
+        "backup" => {
+            let Some(dir) = args.get(2) else {
+                eprintln!("Verwendung: cradipa-edge backup <ziel-verzeichnis>");
+                process::exit(2);
+            };
+            let vault = build_vault_from_env();
+            match export_vault_backup(vault.as_ref(), Path::new(dir)) {
+                Ok(summary) => {
+                    println!(
+                        "CRADiPa 10-Jahres-Backup erfolgreich erstellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge, Manifest-SHA256={})",
+                        summary.directory,
+                        summary.envelopes_count,
+                        summary.epr_entries_count,
+                        summary.audit_entries_count,
+                        summary.manifest_sha256
+                    );
+                }
+                Err(err) => {
+                    eprintln!("Backup fehlgeschlagen: {err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "restore" => {
+            let Some(dir) = args.get(2) else {
+                eprintln!("Verwendung: cradipa-edge restore <backup-verzeichnis>");
+                process::exit(2);
+            };
+            let vault = build_vault_from_env();
+            match restore_vault_backup(vault.as_ref(), Path::new(dir)) {
+                Ok(summary) => {
+                    println!(
+                        "CRADiPa Backup erfolgreich geprüft & wiederhergestellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge)",
+                        summary.directory,
+                        summary.envelopes_count,
+                        summary.epr_entries_count,
+                        summary.audit_entries_count
+                    );
+                }
+                Err(err) => {
+                    eprintln!("Restore abgebrochen (Integrität/Fehler): {err}");
+                    process::exit(1);
+                }
+            }
+        }
+        "--help" | "-h" | "help" => {
+            println!(
+                "CRADiPa Edge-Agent v{}\n\
+                 Verwendung:\n\
+                   cradipa-edge                      Startet den HTTP/API/MCP-Daemon\n\
+                   cradipa-edge backup <ordner>      Erstellt 10-Jahres-Backup inkl. SHA256SUMS.txt\n\
+                   cradipa-edge restore <ordner>     Prüft SHA256SUMS.txt und stellt Vault wieder her",
+                env!("CARGO_PKG_VERSION")
+            );
+        }
+        other => {
+            eprintln!("Unbekannter Unterbefehl '{other}'. Nutze --help für Hilfe.");
+            process::exit(2);
+        }
+    }
+    true
+}
+
 #[tokio::main]
+#[allow(clippy::too_many_lines)]
 async fn main() {
+    let args: Vec<String> = env::args().collect();
+    if handle_cli_subcommand(&args) {
+        return;
+    }
+
     let bind = env::var("CRADIPA_BIND").unwrap_or_else(|_| "127.0.0.1:8787".to_string());
     let environment = env::var("CRADIPA_ENV").unwrap_or_else(|_| "development".to_string());
     let resolver_base_url =
@@ -220,8 +323,23 @@ async fn main() {
     let zk_backend = CommitAndAttestZkBackend::new(issuer_key.clone());
     let zk_verifier: Arc<dyn ZkVerifierPort> = Arc::new(zk_backend.verifier());
     let zk_prover: Arc<dyn ZkProverPort> = Arc::new(zk_backend);
+    let revocations = Arc::new(RevocationStatusList::new());
+    let mut keyring = Ed25519KeyRingVerifier::new(issuer_key.verifying_key())
+        .with_revocations(Arc::clone(&revocations));
+    if let Ok(prev_keys_raw) = env::var("CRADIPA_ISSUER_PREVIOUS_PUBLIC_KEYS_HEX") {
+        for hex in prev_keys_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            keyring = keyring.with_additional_key_hex(hex).unwrap_or_else(|err| {
+                eprintln!("Konfigurationsfehler (CRADIPA_ISSUER_PREVIOUS_PUBLIC_KEYS_HEX): {err}");
+                process::exit(1);
+            });
+        }
+    }
+    let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(keyring);
     let crypto_engine = SdJwtAttestationEngine::new(issuer_key);
-    let attestation_verifier: Arc<dyn AttestationVerifier> = Arc::new(crypto_engine.verifier());
     let attestation_issuer: Arc<dyn AttestationPort> = Arc::new(crypto_engine);
     let advisory_feeds: Vec<Arc<dyn AdvisoryFeedSource>> = Vec::new();
     let incident_exporter: Arc<dyn IncidentReportExporter> = Arc::new(EnisaSrpExporter);
@@ -247,6 +365,7 @@ async fn main() {
         registry,
         attestation_issuer,
         attestation_verifier,
+        revocations,
         trust_anchor_resolver,
         zk_prover,
         zk_verifier,
@@ -255,6 +374,7 @@ async fn main() {
         seal_anchor,
         ppcshop_catalog,
         sd01_auth,
+        metrics: Arc::new(EdgeMetrics::default()),
         mcp,
         resolver_base_url,
     });
@@ -267,8 +387,31 @@ async fn main() {
         env!("CARGO_PKG_VERSION")
     );
     axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
         .await
         .expect("HTTP-Server-Fehler");
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            let _ = sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        () = ctrl_c => {},
+        () = terminate => {},
+    }
+    println!("CRADiPa Edge-Agent beendet sich geordnet (Graceful Shutdown)...");
 }
 
 fn parse_issuer_seed_from_env() -> Result<Option<[u8; 32]>, String> {

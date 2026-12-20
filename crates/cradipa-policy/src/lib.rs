@@ -26,7 +26,7 @@ use std::path::Path;
 pub const DEFAULT_EU_CORE_REGO: &str = include_str!("../../../policies/eu-core.rego");
 
 /// Version des eingebetteten EU-Basis-Regelpakets.
-pub const DEFAULT_POLICY_PACK_VERSION: &str = "eu-core-2026.12.1";
+pub const DEFAULT_POLICY_PACK_VERSION: &str = "eu-core-2026.12.2";
 
 /// Austauschbarer Policy-Adapter auf Basis von `regorus` (reines Rust OPA/Rego).
 #[derive(Debug, Clone)]
@@ -484,5 +484,90 @@ findings contains {
         assert!(decision.findings.iter().any(|f| f.rule_id == "PPC-001"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evaluates_cce_v02_rules_and_human_approval_override() {
+        use cradipa_schema::{
+            AiActScope, DataActIotInfo, EmpcoConsumerInfo, HumanApprovalRecord,
+            MachineryRegulationInfo,
+        };
+        let engine = RegorusPolicyEngine::with_default_eu_pack();
+        let ctx = |day: &str| EvaluationContext {
+            target_countries: vec!["DE".to_string()],
+            evaluation_date: day.to_string(),
+        };
+
+        // 1. TRUST-001 wird durch human_approval (R-07) auf GRÜN freigegeben
+        let mut cable = load_vectors().remove(0); // Tier 3 DeLOCK Kabel
+        assert!(
+            engine
+                .evaluate(&cable, &ctx("2027-02-18"))
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "TRUST-001")
+        );
+        cable.human_approval = Some(HumanApprovalRecord {
+            approved_by: "wolfgang.preier".to_string(),
+            approved_at_utc: "2026-12-21T10:00:00Z".to_string(),
+            evidence_sha256: Some("a".repeat(64)),
+            notes: Some("Herstellerdatenblatt geprüft".to_string()),
+        });
+        let approved_dec = engine.evaluate(&cable, &ctx("2027-02-18")).unwrap();
+        assert_eq!(approved_dec.overall, TrafficLight::Green);
+        assert_eq!(approved_dec.findings.len(), 0);
+
+        // 2. MaschinenVO, KI-VO, Data Act, EmpCo, RED-DA und BatterieVO Art. 48
+        let mut plug = load_vectors().remove(3); // Eigenmarken-Smart-Plug (sonst GRÜN)
+        plug.envelope_version = cradipa_schema::CCE_VERSION.to_string();
+        plug.machinery_reg_2023_1230 = Some(MachineryRegulationInfo {
+            applicable: true,
+            digital_manual_available: false,
+            digital_manual_uri: None,
+            ce_evidence_available: true,
+        });
+        plug.ai_act_scope = Some(AiActScope::HighRiskAnnex3);
+        plug.data_act_iot = Some(DataActIotInfo {
+            connected_product: true,
+            generated_data_categories: vec!["power_telemetry".to_string()],
+            user_data_access_uri: None,
+            data_storage_location: Some("eu_cloud".to_string()),
+        });
+        plug.empco_consumer_info = Some(EmpcoConsumerInfo {
+            warranty_label_months: Some(24),
+            software_update_period_months: None,
+            repair_info_uri: None,
+            sustainability_claim_verified: Some(false),
+        });
+        plug.dpp_physical_circularity
+            .battery_regulation
+            .contains_battery = true;
+        plug.battery_due_diligence_2027_08 = Some(false);
+        plug.red_da_en18031_compliant = Some(false);
+
+        let d_pre = engine.evaluate(&plug, &ctx("2027-01-19")).unwrap();
+        assert_eq!(d_pre.overall, TrafficLight::Red);
+        let sev = |dec: &PolicyDecision, id: &str| {
+            dec.findings
+                .iter()
+                .find(|f| f.rule_id == id)
+                .map(|f| f.severity)
+        };
+        assert_eq!(sev(&d_pre, "MACH-2027-01"), Some(TrafficLight::Yellow));
+        assert_eq!(sev(&d_pre, "BAT-2027-DD-01"), Some(TrafficLight::Yellow));
+        assert_eq!(sev(&d_pre, "AI-ACT-01"), Some(TrafficLight::Yellow));
+        assert_eq!(sev(&d_pre, "DATA-ACT-01"), Some(TrafficLight::Red));
+        assert_eq!(sev(&d_pre, "EMPCO-01"), Some(TrafficLight::Red));
+        assert_eq!(sev(&d_pre, "EMPCO-02"), Some(TrafficLight::Yellow));
+        assert_eq!(sev(&d_pre, "RED-DA-01"), Some(TrafficLight::Red));
+
+        // Nach Stichtagen 2027-01-20, 2027-08-18 und 2027-12-11
+        let d_post = engine.evaluate(&plug, &ctx("2027-12-11")).unwrap();
+        assert_eq!(sev(&d_post, "MACH-2027-01"), Some(TrafficLight::Red));
+        assert_eq!(sev(&d_post, "BAT-2027-DD-01"), Some(TrafficLight::Red));
+        assert_eq!(sev(&d_post, "AI-ACT-01"), Some(TrafficLight::Red));
+        // Ab 2027-12-11 übernimmt der CRA vollständig von RED-DA
+        assert_eq!(sev(&d_post, "RED-DA-01"), None);
     }
 }
