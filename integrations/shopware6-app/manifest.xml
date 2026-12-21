@@ -15,7 +15,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
         <description lang="de-DE">100 % PHP-freie Shopware-6-App zur Anbindung von Produkt-Webhooks und dem &lt;cradipa-passport&gt;-Storefront-Widget an den lokalen CRADiPa Edge-Agent.</description>
         <author>Wolfgang Preier &amp; Antigravity (AI Co-Author)</author>
         <copyright>(c) 2026 Wolfgang Preier &amp; Antigravity</copyright>
-        <version>0.9.0</version>
+        <version>0.14.0</version>
         <license>Apache-2.0</license>
     </meta>
 

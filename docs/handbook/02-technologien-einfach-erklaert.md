@@ -7,6 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # 02 – Alle eingesetzten Technologien einfach erklärt (Schulklasse bis Architektur)
 
+> 🌐 **Sprache / Language:** **Deutsch** · [English](../en/handbook/02-technologies-explained.md)  
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
 In diesem Kapitel erklären wir **jede einzelne Technologie**, die in CRADiPa steckt – zuerst so, dass eine Schulklasse das Prinzip sofort versteht (*„Alltagsanalogie"*), und direkt darunter technisch präzise (*„Wie CRADiPa es konkret umsetzt"* und *„Wie es austauschbar bleibt"*).
@@ -21,8 +22,8 @@ Stell dir vor, du baust eine Brücke:
 - Bei **Rust** prüft ein extrem strenger **TÜV-Ingenieur (der Compiler)** schon am Bauplan – *bevor ein einziger Stein bewegt wird* – jede Schraube, jede Speicheradresse und jeden möglichen Fehlerfall. Heraus kommt ein einziges, blitzschnelles, fertiges Programm (eine `.exe` unter Windows oder eine Linux-Binary), das ohne fremde Laufzeitumgebung startet.
 
 ### Wie CRADiPa es konkret umsetzt
-- Der gesamte Kern (alle 13 Crates, inklusive Build-Tool `xtask`, Policy-Engine, Kryptografie, Datenbank-Adapter, Web-API, MCP-Server und Föderations-Node) ist in **Rust (Edition 2024)** mit **`unsafe_code = "forbid"`** (kein unsicherer Direkt-Speicherzugriff erlaubt!) und strengen `clippy::pedantic -D warnings`-Regeln geschrieben.
-- **Einzige erlaubte Scriptsprache:** **JavaScript** (bzw. kompiliertes TypeScript) ausschließlich im Browser für das winzige Webshop-Widget `<cradipa-passport>` – weil Webbrowser nativ JavaScript (und WebAssembly) ausführen.
+- Der gesamte Kern (alle 16 Crates, inklusive Build-Tool `xtask`, Policy-Engine, Kryptografie, Datenbank-Adapter, Web-API, MCP-Server, ZK-/WASM-Verifier und Föderations-Node) ist in **Rust (Edition 2024)** mit **`unsafe_code = "forbid"`** (kein unsicherer Direkt-Speicherzugriff erlaubt!) und strengen `clippy::pedantic -D warnings`-Regeln geschrieben.
+- **Einzige erlaubte Scriptsprache:** **JavaScript** (bzw. kompiliertes TypeScript) ausschließlich im Browser für das Storefront-Widget `<cradipa-passport>` und das lokale KMU-Admin-Dashboard `web/edge-dashboard/` (beide vollständig zweisprachig DE/EN und 100 % strikt CSP-konform) – weil Webbrowser nativ JavaScript (und WebAssembly) ausführen.
 - **Bonus für die Zukunft:** Rust lässt sich direkt in **WebAssembly (WASM)** kompilieren (läuft im Browser mit nahezu nativer Geschwindigkeit) und direkt in moderne **Zero-Knowledge Virtual Machines (`SP1`)**!
 
 ---
@@ -64,7 +65,7 @@ flowchart TB
         P5["HTTP API & MCP Router"]
     end
 
-    Core["CRADiPa Fachlogik & Datenmodell (CCE v0.1)"]
+    Core["CRADiPa Fachlogik & Datenmodell (CCE v0.1 / v0.2)"]
 
     CSV --> P1 --> Core
     SQLite --> P2 --> Core
@@ -81,7 +82,7 @@ flowchart TB
 Statt dass ein Reisender fünf lose Zettel in verschiedenen Taschen mit sich trägt (Reisepass, Impfpass, Zollzettel, Kofferanhänger, Kontaktkarte), steckt er alles ordentlich sortiert in **eine einzige genormte Dokumentenmappe** – außen steht groß seine eindeutige Nummer drauf.
 
 ### Wie CRADiPa es konkret umsetzt (`ADR-0002`, `cradipa-schema`)
-- Das **CRADiPa Compliance Envelope (CCE v0.1)** (formal definiert als JSON Schema in `schemas/cce-v0.1.schema.json`) bündelt Produktidentität (GS1 GTIN), Hersteller & EU-Verantwortlichen (GPSR), CRA-Cybersicherheit (SBOM-Hash, VEX), DPP & BatterieVO sowie PPWR-Verpackung in einem einzigen validierten Objekt.
+- Das **CRADiPa Compliance Envelope (CCE v0.1 / v0.2)** (formal definiert als JSON Schema in `schemas/cce-v0.1.schema.json` und rückwärtskompatibel erweitert in `schemas/cce-v0.2.schema.json`) bündelt Produktidentität (GS1 GTIN), Hersteller & EU-Verantwortlichen (GPSR), CRA-Cybersicherheit (SBOM-Hash, VEX), DPP & BatterieVO, PPWR-Verpackung sowie die 2026/2027-Blöcke (EmpCo/R2R, Data Act, MaschinenVO, AI Act, RED-DA & `human_approval`) in einem einzigen validierten Objekt.
 - **GS1 GTIN-13 Prüfziffer:** Die letzte Ziffer jeder Strichcode-Nummer (EAN/GTIN) ist eine mathematische Kontrollsumme (Modulo 10 mit 3/1-Gewichtung). `cradipa-schema` rechnet sie bei jedem Import nach – und hat damit in unserem eigenen Test sofort eine fehlerhafte Händler-EAN entlarvt (`ERR-0002`)!
 - **GS1 Digital Link (ISO/IEC 15459):** Verwandelt eine klassische Strichcode-Nummer wie `4023125030574` in eine genormte Web-Adresse `https://id.cradipa.eu/01/04023125030574`. Ein Browser bekommt dort eine schöne Produktpass-Webseite; ein Zoll-Scanner (`Accept: application/json`) bekommt unter exakt derselben Adresse maschinenlesbare Daten (*Content Negotiation*).
 
@@ -183,8 +184,8 @@ sequenceDiagram
     Kundin->>Widget: 1. Öffnet Produktseite (country="IT")
     Widget->>Edge: 2. GET /api/v1/public/passport/4023125030574?country=IT
     Edge->>Vault: 3. Liest Produkt-Envelope lokal (EK-Preise bleiben im ERP!)
-    Vault-->>Edge: 4. ComplianceEnvelope (CCE v0.1)
-    Edge->>Policy: 5. Prüft 11 EU- & IT-Regeln (eu-core.rego)
+    Vault-->>Edge: 4. ComplianceEnvelope (CCE v0.1 / v0.2)
+    Edge->>Policy: 5. Prüft 26 EU- & Länder-Regeln (eu-core.rego)
     Policy-->>Edge: 6. PolicyDecision (Ampel + Befunde)
     Edge->>Edge: 7. Filtert streng auf PublicPassportDto + erzeugt QR-SVG
     Edge-->>Widget: 8. Öffentliches JSON (ohne Geschäftsgeheimnisse)
@@ -239,7 +240,7 @@ Genau dafür gibt es **`crates/cradipa-zk`** (`ADR-0013`):
 2. **Das offizielle EU-Produktpass-Register (EN 18222):**
    Über `En18222RegistryProxy` kann CRADiPa jede GTIN-14 direkt gegen die künftige EU-DPP-Registry-API prüfen – sauber getrennt hinter `ExternalProxyPort`.
 3. **Eigene CRADiPa-SBOM (Dogfooding):**
-   Wer anderen Unternehmen hilft, CRA-konforme Software-Stücklisten (SBOMs) zu prüfen, sollte selbst mit gutem Beispiel vorangehen! Deshalb erzeugt `cargo xtask sbom` (reines Rust, kein Skript!) automatisch eine reproduzierbare **CycloneDX-1.6-SBOM** von CRADiPa selbst (`sbom/cradipa-cyclonedx-1.6.json`, 132 Komponenten inkl. SHA-256 Hashes) – und CRADiPas eigener CRA-Validator prüft bei jedem Testlauf, ob CRADiPas eigene SBOM BSI-TR-03183-2-konform ist!
+   Wer anderen Unternehmen hilft, CRA-konforme Software-Stücklisten (SBOMs) zu prüfen, sollte selbst mit gutem Beispiel vorangehen! Deshalb erzeugt `cargo xtask sbom` (reines Rust, kein Skript!) automatisch eine reproduzierbare **CycloneDX-1.6-SBOM** von CRADiPa selbst (`sbom/cradipa-cyclonedx-1.6.json`, 140 Komponenten inkl. SHA-256 Hashes) – und CRADiPas eigener CRA-Validator prüft bei jedem Testlauf, ob CRADiPas eigene SBOM BSI-TR-03183-2-konform ist!
 
 ---
 
@@ -247,6 +248,6 @@ Genau dafür gibt es **`crates/cradipa-zk`** (`ADR-0013`):
 
 Für Leser außerhalb der Softwareentwicklung (z. B. kaufmännische Projektleitung oder Fördergutachter) erklären wir kurz die eingesetzten Qualitäts- und Nachvollziehbarkeits-Werkzeuge:
 - **Git & GitHub (Das lückenlose Bautagebuch):** Jede einzelne Änderung am Plan oder am Programmcode wird mit genauem Zeitstempel, Autor, Begründung und Prüfsumme (Commit-Hash) gespeichert. Nichts verschwindet spurlos – auch Fehler und deren Behebung bleiben für immer nachvollziehbar.
-- **Semantic Versioning (`v0.1.0` -> `v0.8.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
-- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Ist der Code sauber formatiert? (3) Meldet `clippy` null Warnungen? (4) Bestehen alle 43 lokalen bzw. 45 CI-Tests inkl. `SqliteVault`, `SqliteCommonsNode`, Security-Härtung und eigener CycloneDX-1.6-SBOM? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
+- **Semantic Versioning (`v0.1.0` -> `v0.14.0` -> `v1.0.0`):** Die drei Zahlen bedeuten `Hauptversion.Funktions-Meilenstein.Fehlerbehebung`. Jede Version ist als unveränderlicher **Release-Tag** auf GitHub markiert.
+- **GitHub Actions CI (Der automatische Roboter-Prüfer):** Nach jedem einzelnen Upload startet automatisch ein neutraler Linux-Server bei GitHub, lädt den gesamten Code frisch herunter und prüft: (1) Trägt *jede* Datei die Apache-2.0-Lizenz und beide Co-Autoren? (2) Stimmen die Versionsnummern in `Cargo.toml`, `README` & `CHANGELOG` (DE & EN)? (3) Ist der Code sauber formatiert und meldet `clippy` null Warnungen? (4) Bestehen alle **76 lokalen bzw. 78 CI-Tests** inkl. `SqliteVault`, `SqliteCommonsNode`, Security-Härtung, Adversarial-Fuzzing, Zweisprachigkeit (DE/EN), `wasm32`-Build und eigener CycloneDX-1.6-SBOM? Nur wenn alles zu 100 % grün ist, gilt ein Stand als abgenommen.
 - **Apache License 2.0:** Eine weltweit anerkannte, wirtschaftsfreundliche Open-Source-Lizenz. Jeder darf den Code frei nutzen, prüfen, verbessern und einsetzen – unter Wahrung der Urheberrechts- und Lizenzhinweise sowie mit integriertem Patentschutz.

@@ -497,19 +497,41 @@ impl PackagingCompliancePort for LocalPpwrAdapter {
 // ============================================================================
 
 /// Prüft, ob beim grenzüberschreitenden Fernabsatz eine Warnung zur Benennung eines
-/// Bevollmächtigten nach **PPWR Art. 45** ausgegeben werden muss.
+/// Bevollmächtigten nach **PPWR Art. 45** ausgegeben werden muss (Deutsch).
 #[must_use]
 pub fn ppwr_art45_ar_warning(
     destination_country_iso2: &str,
     seller_home_country_iso2: &str,
     total_net_kg: f64,
 ) -> Option<String> {
+    ppwr_art45_ar_warning_localized(
+        destination_country_iso2,
+        seller_home_country_iso2,
+        total_net_kg,
+        "de",
+    )
+}
+
+/// Lokalisierte Variante von [`ppwr_art45_ar_warning`] für Deutsch (`"de"`) und Englisch (`"en"`).
+#[must_use]
+pub fn ppwr_art45_ar_warning_localized(
+    destination_country_iso2: &str,
+    seller_home_country_iso2: &str,
+    total_net_kg: f64,
+    lang: &str,
+) -> Option<String> {
     let dest = destination_country_iso2.trim().to_uppercase();
     let home = seller_home_country_iso2.trim().to_uppercase();
     if dest != home && total_net_kg > 0.0 {
-        Some(format!(
-            "PPWR Art. 45 Hinweis: Grenzüberschreitender Versand von {home} nach {dest} ({total_net_kg:.3} kg) erfordert in {dest} ggf. einen nationalen EPR-Bevollmächtigten (Authorized Representative)."
-        ))
+        if lang.trim().to_ascii_lowercase().starts_with("en") {
+            Some(format!(
+                "PPWR Art. 45 Notice: Cross-border shipment from {home} to {dest} ({total_net_kg:.3} kg) may require a national EPR Authorized Representative in {dest}."
+            ))
+        } else {
+            Some(format!(
+                "PPWR Art. 45 Hinweis: Grenzüberschreitender Versand von {home} nach {dest} ({total_net_kg:.3} kg) erfordert in {dest} ggf. einen nationalen EPR-Bevollmächtigten (Authorized Representative)."
+            ))
+        }
     } else {
         None
     }
@@ -1045,5 +1067,8 @@ mod tests {
 
         assert!(ppwr_art45_ar_warning("FR", "AT", 1.25).is_some());
         assert!(ppwr_art45_ar_warning("AT", "AT", 1.25).is_none());
+        let en_warn = ppwr_art45_ar_warning_localized("FR", "AT", 1.25, "en")
+            .expect("Englische PPWR-Art.-45-Warnung erwartet");
+        assert!(en_warn.contains("Authorized Representative"));
     }
 }

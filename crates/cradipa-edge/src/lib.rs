@@ -41,6 +41,7 @@ use cradipa_crypto::{
 };
 use cradipa_mcp::{JsonRpcRequest, McpRouter};
 use cradipa_monitor::scan_vault_against_feeds;
+use cradipa_policy::localize_policy_decision;
 use cradipa_ports::{
     AdvisoryFeedSource, AlertKind, AttestationPort, AttestationVerifier, AuditLogEntry,
     CarrierFormat, CatalogSource, ComplianceVault, DataCarrierEncoder, DppRegistryPort,
@@ -50,7 +51,7 @@ use cradipa_ports::{
     SealSubmitRequest, SecurityOrSafetyAlert, TrafficLight, TransparencySealPort,
     TrustAnchorResolverPort, ZkProofEnvelope, ZkProverPort, ZkVerifierPort,
 };
-use cradipa_ppwr::{LucidDeExporter, exporter_for_country, ppwr_art45_ar_warning};
+use cradipa_ppwr::{LucidDeExporter, exporter_for_country, ppwr_art45_ar_warning_localized};
 use cradipa_schema::{CCE_VERSION, ComplianceEnvelope, DimensionsMm, HumanApprovalRecord, gtin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -460,8 +461,8 @@ async fn handle_shopify_webhook(
 struct PassportQuery {
     #[serde(default = "default_country")]
     country: String,
-    #[serde(default = "default_lang")]
-    lang: String,
+    #[serde(default)]
+    lang: Option<String>,
     #[serde(default = "default_eval_date")]
     date: String,
 }
@@ -469,17 +470,33 @@ struct PassportQuery {
 fn default_country() -> String {
     "DE".to_string()
 }
-fn default_lang() -> String {
-    "de".to_string()
-}
 fn default_eval_date() -> String {
     cradipa_policy::today_utc()
+}
+
+fn resolve_lang(query_lang: Option<&str>, headers: &HeaderMap) -> String {
+    if let Some(raw) = query_lang.map(str::trim).filter(|s| !s.is_empty()) {
+        return if raw.to_ascii_lowercase().starts_with("en") {
+            "en".to_string()
+        } else {
+            "de".to_string()
+        };
+    }
+    if headers
+        .get(header::ACCEPT_LANGUAGE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|al| al.trim().to_ascii_lowercase().starts_with("en"))
+    {
+        return "en".to_string();
+    }
+    "de".to_string()
 }
 
 async fn handle_get_private_product(
     State(svc): State<EdgeServices>,
     Path(gtin_param): Path<String>,
     Query(query): Query<PassportQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let env = svc
         .vault
@@ -487,17 +504,20 @@ async fn handle_get_private_product(
         .map_err(internal_err)?
         .ok_or_else(|| not_found_err(&gtin_param))?;
 
+    let lang = resolve_lang(query.lang.as_deref(), &headers);
     let ctx = EvaluationContext {
         target_countries: vec![query.country.to_uppercase()],
         evaluation_date: query.date,
     };
-    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let mut decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    localize_policy_decision(&mut decision, &lang);
     let registry = svc
         .registry
         .lookup_by_gtin(&gtin_param)
         .map_err(internal_err)?;
 
     Ok(Json(json!({
+        "lang": lang,
         "envelope": env,
         "policy_decision": decision,
         "registry_status": registry
@@ -508,8 +528,10 @@ async fn handle_get_public_passport(
     State(svc): State<EdgeServices>,
     Path(gtin_param): Path<String>,
     Query(query): Query<PassportQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<PublicPassportDto>, (StatusCode, Json<Value>)> {
-    let dto = build_public_passport(&svc, &gtin_param, &query)?;
+    let lang = resolve_lang(query.lang.as_deref(), &headers);
+    let dto = build_public_passport(&svc, &gtin_param, &query, &lang)?;
     Ok(Json(dto))
 }
 
@@ -621,6 +643,7 @@ fn build_public_passport(
     svc: &EdgeServices,
     gtin_param: &str,
     query: &PassportQuery,
+    lang_lower: &str,
 ) -> Result<PublicPassportDto, (StatusCode, Json<Value>)> {
     let normalized = gtin_param.trim();
     let env = svc
@@ -634,12 +657,12 @@ fn build_public_passport(
         .ok_or_else(|| not_found_err(normalized))?;
 
     let country_upper = query.country.to_uppercase();
-    let lang_lower = query.lang.to_lowercase();
     let ctx = EvaluationContext {
         target_countries: vec![country_upper.clone()],
         evaluation_date: query.date.clone(),
     };
-    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let mut decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    localize_policy_decision(&mut decision, lang_lower);
 
     let dl_uri = env
         .product_identity
@@ -663,7 +686,7 @@ fn build_public_passport(
     let data_act_out = env.data_act_iot.clone();
     let machinery_out = env.machinery_reg_2023_1230.clone();
     let ai_act_out = env.ai_act_scope;
-    let (cra, dpp, ppwr, gpsr) = project_public_sections(env, &country_upper, &lang_lower);
+    let (cra, dpp, ppwr, gpsr) = project_public_sections(env, &country_upper, lang_lower);
 
     Ok(PublicPassportDto {
         gtin: gtin_out,
@@ -672,7 +695,7 @@ fn build_public_passport(
         gs1_digital_link: dl_uri,
         qr_svg,
         country_iso2: country_upper,
-        lang: lang_lower,
+        lang: lang_lower.to_string(),
         policy_decision: decision,
         cra,
         dpp,
@@ -1021,6 +1044,8 @@ struct ApproveProductRequest {
     notes: Option<String>,
     #[serde(default = "default_country")]
     country: String,
+    #[serde(default)]
+    lang: Option<String>,
     #[serde(default = "default_eval_date")]
     date: String,
 }
@@ -1028,6 +1053,7 @@ struct ApproveProductRequest {
 async fn handle_approve_product(
     State(svc): State<EdgeServices>,
     Path(gtin_param): Path<String>,
+    headers: HeaderMap,
     Json(req): Json<ApproveProductRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if req.approved_by.trim().is_empty() {
@@ -1073,14 +1099,17 @@ async fn handle_approve_product(
         .map_err(internal_err)?;
     svc.metrics.approvals_total.fetch_add(1, Ordering::Relaxed);
 
+    let lang = resolve_lang(req.lang.as_deref(), &headers);
     let ctx = EvaluationContext {
         target_countries: vec![req.country.to_uppercase()],
         evaluation_date: req.date,
     };
-    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let mut decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    localize_policy_decision(&mut decision, &lang);
 
     Ok(Json(json!({
         "status": "approved",
+        "lang": lang,
         "gtin": gtin_param,
         "human_approval": approval,
         "policy_decision": decision
@@ -1134,27 +1163,34 @@ async fn handle_supplier_request(
         target_countries: vec![query.country.to_uppercase()],
         evaluation_date: query.date,
     };
-    let decision = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
-    let open_findings: Vec<_> = decision
+    let decision_de = svc.policy.evaluate(&env, &ctx).map_err(internal_err)?;
+    let mut decision_en = decision_de.clone();
+    localize_policy_decision(&mut decision_en, "en");
+    let open_de: Vec<_> = decision_de
         .findings
         .iter()
         .filter(|f| f.severity != TrafficLight::Green)
         .collect();
-    let missing_rule_ids: Vec<String> = open_findings.iter().map(|f| f.rule_id.clone()).collect();
+    let open_en: Vec<_> = decision_en
+        .findings
+        .iter()
+        .filter(|f| f.severity != TrafficLight::Green)
+        .collect();
+    let missing_rule_ids: Vec<String> = open_de.iter().map(|f| f.rule_id.clone()).collect();
 
-    let bullets_de = if open_findings.is_empty() {
+    let bullets_de = if open_de.is_empty() {
         "- Keine offenen gesetzlichen Nachweislücken festgestellt.".to_string()
     } else {
-        open_findings
+        open_de
             .iter()
             .map(|f| format!("- [{} / {}] {}", f.rule_id, f.regulation, f.message))
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let bullets_en = if open_findings.is_empty() {
+    let bullets_en = if open_en.is_empty() {
         "- No missing EU compliance evidence identified.".to_string()
     } else {
-        open_findings
+        open_en
             .iter()
             .map(|f| format!("- [{} / {}] {}", f.rule_id, f.regulation, f.message))
             .collect::<Vec<_>>()
@@ -1203,7 +1239,7 @@ async fn handle_supplier_request(
         "gtin": gtin_param,
         "product_name": product_name,
         "manufacturer": env.economic_operators.manufacturer,
-        "overall": decision.overall,
+        "overall": decision_de.overall,
         "missing_rule_ids": missing_rule_ids,
         "subject_de": subject_de,
         "body_de": body_de,
@@ -1222,6 +1258,8 @@ struct EprExportQuery {
     home_country: String,
     #[serde(default)]
     lucid_reg_id: Option<String>,
+    #[serde(default)]
+    lang: Option<String>,
 }
 
 fn default_epr_format() -> String {
@@ -1236,7 +1274,9 @@ async fn handle_epr_export(
     State(svc): State<EdgeServices>,
     Path(country): Path<String>,
     Query(query): Query<EprExportQuery>,
+    headers: HeaderMap,
 ) -> Response {
+    let lang = resolve_lang(query.lang.as_deref(), &headers);
     let country_upper = country.trim().to_uppercase();
     let period_label = query.period.as_deref().unwrap_or("all");
     let totals = match svc.vault.aggregate_epr_grams(query.period.as_deref()) {
@@ -1293,7 +1333,8 @@ async fn handle_epr_export(
             format!("attachment; filename=\"epr-{country_upper}-{period_label}.{ext}\""),
         );
     let total_net_kg = country_grams.values().sum::<f64>() / 1_000.0;
-    if let Some(warning) = ppwr_art45_ar_warning(&country_upper, &query.home_country, total_net_kg)
+    if let Some(warning) =
+        ppwr_art45_ar_warning_localized(&country_upper, &query.home_country, total_net_kg, &lang)
     {
         builder = builder.header("X-PPWR-Art45-Warning", to_ascii_header_value(&warning));
     }
@@ -1707,7 +1748,8 @@ async fn handle_gs1_digital_link(
     Query(query): Query<PassportQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let dto = match build_public_passport(&svc, &gtin14, &query) {
+    let lang = resolve_lang(query.lang.as_deref(), &headers);
+    let dto = match build_public_passport(&svc, &gtin14, &query, &lang) {
         Ok(dto) => dto,
         Err((status, body)) => return (status, body).into_response(),
     };
@@ -1720,16 +1762,32 @@ async fn handle_gs1_digital_link(
     if wants_json {
         Json(dto).into_response()
     } else {
+        let is_en = dto.lang == "en";
+        let (heading, mfr_lbl, status_lbl, json_lbl) = if is_en {
+            (
+                "Digital Product Passport",
+                "Manufacturer",
+                "Compliance Status",
+                "Open machine-readable JSON",
+            )
+        } else {
+            (
+                "Digitaler Produktpass",
+                "Hersteller",
+                "Compliance-Status",
+                "Maschinenlesbares JSON öffnen",
+            )
+        };
         let html = format!(
             "<!DOCTYPE html><html lang=\"{lang}\"><head><meta charset=\"utf-8\">\
              <title>CRADiPa DPP – {name}</title>\
              <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"></head>\
              <body class=\"cradipa-dpp-page\">\
-             <h1>Digitaler Produktpass: {name}</h1>\
-             <p><strong>GTIN:</strong> {gtin} · <strong>Hersteller:</strong> {mfr} ({mfr_c})</p>\
-             <p><strong>Compliance-Status:</strong> {overall:?}</p>\
+             <h1>{heading}: {name}</h1>\
+             <p><strong>GTIN:</strong> {gtin} · <strong>{mfr_lbl}:</strong> {mfr} ({mfr_c})</p>\
+             <p><strong>{status_lbl}:</strong> {overall:?}</p>\
              <div>{qr}</div>\
-             <p><a href=\"/api/v1/public/passport/{gtin}?country={country}&amp;lang={lang}\">Maschinenlesbares JSON öffnen</a></p>\
+             <p><a href=\"/api/v1/public/passport/{gtin}?country={country}&amp;lang={lang}\">{json_lbl}</a></p>\
              </body></html>",
             lang = dto.lang,
             name = escape_html(&dto.product_name),
@@ -2856,5 +2914,116 @@ gtin;name;mpn;shop_role;manufacturer_name;manufacturer_country;eu_responsible_na
         assert_eq!(tamper_vault.list_gtins().unwrap().len(), 0);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn edge_supports_bilingual_de_and_en_responses() {
+        let app = test_app();
+        let raw = include_str!("../../../fixtures/cce-v0.1-vectors.json");
+        let vectors: Vec<ComplianceEnvelope> = serde_json::from_str(raw).unwrap();
+        let mouse = &vectors[1]; // Logitech MX Master 3S (BAT-2027-01 finding)
+        let gtin = mouse.product_identity.gtin.as_str();
+
+        let upsert = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/products")
+                    .header("Content-Type", "application/json")
+                    .body(Body::from(serde_json::to_string(mouse).unwrap()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(upsert.status(), StatusCode::CREATED);
+
+        // 1. Öffentlicher Produktpass auf Englisch (?lang=en) und Deutsch (?lang=de)
+        let res_en = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/api/v1/public/passport/{gtin}?country=DE&lang=en&date=2027-02-18"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res_en.status(), StatusCode::OK);
+        let body_en: Value = serde_json::from_slice(
+            &axum::body::to_bytes(res_en.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(body_en["lang"], "en");
+        let en_findings = body_en["policy_decision"]["findings"].as_array().unwrap();
+        assert!(
+            en_findings.iter().any(|f| f["message"]
+                .as_str()
+                .unwrap()
+                .contains("EU Battery Regulation")),
+            "Englischer Befundtext erwartet: {en_findings:?}"
+        );
+
+        // 2. Supplier-Request liefert echte DE-Bullets in body_de und echte EN-Bullets in body_en
+        let sup_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!(
+                        "/api/v1/products/{gtin}/supplier-request?country=DE&date=2027-02-18"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sup_res.status(), StatusCode::OK);
+        let sup_json: Value = serde_json::from_slice(
+            &axum::body::to_bytes(sup_res.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            sup_json["body_de"]
+                .as_str()
+                .unwrap()
+                .contains("EU-BatterieVO")
+        );
+        assert!(
+            sup_json["body_en"]
+                .as_str()
+                .unwrap()
+                .contains("EU Battery Regulation")
+        );
+
+        // 3. GS1 Digital Link HTML-Antwort auf Englisch per Accept-Language Header
+        let html_res = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/01/0{gtin}?country=DE"))
+                    .header("Accept", "text/html")
+                    .header("Accept-Language", "en-US,en;q=0.9")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(html_res.status(), StatusCode::OK);
+        let html_str = String::from_utf8(
+            axum::body::to_bytes(html_res.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(html_str.contains("Digital Product Passport"));
+        assert!(html_str.contains("Open machine-readable JSON"));
     }
 }

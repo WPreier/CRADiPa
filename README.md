@@ -7,7 +7,9 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa – Föderierte EU-Compliance-Infrastruktur (CRA + DPP + PPWR)
 
-> **v0.13.0 · Vollständige `ADR-0018`-Umsetzung (P0 + P1 + P2):** `CCE v0.2` (abwärtskompatibel zu `v0.1`), 2027-Policy-Regeln (`eu-core-2026.12.2`), exakte 3D-PPWR-Packprüfung, nationale EPR-Exporter (`DE` LUCID XML/CSV, `AT` ARA, `FR` CITEO, `IT` CONAI, `PL` BDO + Art.-45-Warnung), Human-Approval- & Audit-Log-API, 1-Klick-Lieferantenanfrage, CSP-konformes KMU-Dashboard (`web/edge-dashboard/`), Ed25519-KeyRing-Rotation, `RevocationStatusList`, 10-Jahres-Backup/Restore-CLI (`SHA256SUMS.txt`), OpenMetrics `/metrics` & Graceful Shutdown.
+> 🌐 **Sprache / Language:** **Deutsch** · [English](README.en.md)
+
+> **v0.14.0 · Vollständig zweisprachig (DE / EN) & Komplettprüfung:** Gesamte Software (`cradipa-edge` API `?lang=de|en` / `Accept-Language`, Policy-Befunde, PPWR Art. 45 Warnungen, MCP-Server, CLI-Tools & `xtask --lang en|de`, `<cradipa-passport>` & `web/edge-dashboard/` mit Live-`DE | EN`-Umschalter) sowie die komplette Dokumentation liegen parallel auf **Deutsch** und **Englisch** vor (semantisch gegengeprüft). Enthält alle `ADR-0018`-Pakete (P0 + P1 + P2): `CCE v0.2` (abwärtskompatibel zu `v0.1`), 26 EU- & 2027-Policy-Regeln (`eu-core-2026.12.2`), exakte 3D-PPWR-Packprüfung, nationale EPR-Exporter (`DE`/`AT`/`FR`/`IT`/`PL`), Human-Approval & Audit-Log, 1-Klick-Lieferantenanfrage, Ed25519-KeyRing-Rotation, `RevocationStatusList`, 10-Jahres-Backup/Restore-CLI (`SHA256SUMS.txt`), OpenMetrics `/metrics` & Graceful Shutdown.
 > **Hinweis Proxy-Allowlist (seit `v0.12.0`):** Für PPCShop und Siegelservice erlaubt der HTTP-Proxy standardmäßig nur `127.0.0.1` und `::1`. `CRADIPA_PROXY_ALLOWLIST` ersetzt diese Liste (z. B. `127.0.0.1,::1,shop.internal,10.42.0.0/24`).
 
 > **Lizenz:** Apache 2.0 · **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)  
@@ -23,7 +25,7 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 ## Architektur-Regeln (Kurzfassung)
 
 1. **Keine Scriptsprachen außer JavaScript/TypeScript im Browser:** Der gesamte Kern, die Policy-Engine (`regorus`), Kryptografie/ZK, Konnektoren und Build-Tasks (`xtask`) sind in **Rust** geschrieben.
-2. **Konsequente Trennung Plan vs. Code:** Planung, regulatorische Analysen und Gate-Entscheidungen liegen in `WPreier/CRADiPa-Plan`; dieses Repository enthält ausschließlich die technische Implementierung, formale Schemas, Test-Fixtures und Entwickler-Dokumentation.
+2. **Konsequente Trennung Plan vs. Code:** Planung, regulatorische Analysen und Gate-Entscheidungen liegen in `WPreier/CRADiPa-Plan`; dieses Repository enthält ausschließlich die technische Implementierung, formale Schemas, Test-Fixtures und Entwickler- & Benutzer-Dokumentation.
 3. **Standardbasiert:** GS1 GTIN / Digital Link (ISO/IEC 15459), CEN-CENELEC JTC 24 (EN 18219–18222), CycloneDX ≥ 1.6, SPDX ≥ 3.0.1, OpenVEX, CSAF 2.0/2.1, W3C VC 2.0 / SD-JWT, PPWR-Materialcodes.
 
 ---
@@ -32,14 +34,16 @@ Das System verknüpft **Software-Sicherheit (SBOM/VEX/CRA)** und **physische Pro
 
 ```text
 CRADiPa/
-├── Cargo.toml                        # Rust Workspace Root (v0.13.0)
-├── SECURITY.md                       # CRA-Sicherheitsrichtlinie & Responsible Disclosure (ENISA SRP 24h/72h/14d)
+├── Cargo.toml                        # Rust Workspace Root (v0.14.0)
+├── README.md & README.en.md          # Zweisprachige Projektübersicht (DE / EN)
+├── CHANGELOG.md & CHANGELOG.en.md    # Zweisprachiges Änderungsprotokoll (DE / EN)
+├── SECURITY.md & SECURITY.en.md      # CRA-Sicherheitsrichtlinie & Responsible Disclosure (DE / EN, ENISA SRP 24h/72h/14d)
 ├── deny.toml                         # WP 4.2 Supply-Chain-Policy (cargo-deny: Lizenzen, Advisories, Quellen)
 ├── Dockerfile & compose.yml          # Reproduzierbares Container-Deployment (Edge + Federation + Demo-Widget)
 ├── xtask/                            # Kompilierte Rust Build-, Lizenz-, SBOM- (`cargo xtask sbom`) & Prüf-Automation
 ├── crates/
 │   ├── cradipa-schema/               # CRADiPa Compliance Envelope (CCE v0.2, rückwärtskompatibel v0.1), GS1 GTIN & Digital Link
-│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0015)
+│   ├── cradipa-ports/                # Reine Hexagonale Port-Traits & DTOs (100 % austauschbare Teilsysteme, ADR-0008..0018)
 │   ├── cradipa-vault/                # Entkoppelte Speicher-Adapter (SQLite WAL, JSON-File, In-Memory) hinter ComplianceVault
 │   ├── cradipa-connectors/           # Katalog-Adapter (CSV/JTL-Ameise, JSON, PPCShop SD-04, Shopware 6, WooCommerce, Shopify Webhooks)
 │   ├── cradipa-crypto/               # Ed25519 + KeyRing-Rotation, RevocationStatusList, SD-JWT (RFC 9901), SD-01 HMAC-v1, Seals & EUBW/did:web
@@ -54,15 +58,16 @@ CRADiPa/
 │   ├── cradipa-mcp/                  # Reiner Rust Model Context Protocol (MCP, JSON-RPC 2.0) Server über cradipa-ports
 │   └── cradipa-edge/                 # Lokaler Axum HTTP/JSON Edge-Agent (Approval, Audit-Log, Supplier-Request, EPR-Export, Revocation, /metrics, Backup/Restore CLI & MCP)
 ├── integrations/
-│   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest
+│   └── shopware6-app/manifest.xml    # 100 % PHP-freies Shopware 6 App-System-Manifest (v0.14.0, EN + de-DE)
 ├── sbom/
 │   └── cradipa-cyclonedx-1.6.json    # Reproduzierbare, selbstgeprüfte CycloneDX-1.6-SBOM (BSI TR-03183-2, 140 Komponenten)
 ├── docs/
-│   ├── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar
-│   └── security/                     # Versionierte Sicherheits- & Prüfprotokolle (sicherheitsprotokoll-v0.13.0.md)
+│   ├── handbook/                     # Vollständiges, schulklassen-freundliches Software- & Technik-Handbuch + A–Z Glossar (DE)
+│   ├── security/                     # Versionierte Sicherheits- & Prüfprotokolle (DE, sicherheitsprotokoll-v0.14.0.md)
+│   └── en/                           # Vollständige englische Spiegelung von Handbuch & Sicherheitsprotokollen (EN)
 ├── web/
-│   ├── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', 2027-Blöcke, Offline-WASM, WCAG 2.1 AA)
-│   └── edge-dashboard/               # Strikt CSP-konformes KMU Admin-Dashboard (Ampel, Approval, Lieferantenanfrage, ENISA-SRP, EPR, Audit-Log)
+│   ├── passport-widget/              # <cradipa-passport> Web Component (strikte CSP style-src 'self', DE/EN, 2027-Blöcke, Offline-WASM, WCAG 2.1 AA)
+│   └── edge-dashboard/               # Strikt CSP-konformes KMU Admin-Dashboard (DE/EN, Ampel, Approval, Lieferantenanfrage, ENISA-SRP, EPR, Audit-Log)
 ├── policies/
 │   └── eu-core.rego                  # Versioniertes EU-Basis-Regelpaket eu-core-2026.12.2 (CRA, BatterieVO 2027, PPWR, GPSR, MaschinenVO, AI Act, Data Act, EmpCo, RED DA)
 ├── schemas/
@@ -80,7 +85,8 @@ CRADiPa/
 - **[02 – Alle Technologien einfach erklärt](docs/handbook/02-technologien-einfach-erklaert.md)** (Schulklassen-Analogien zu Rust, Ports/MCP, Rego, SQLite, Ed25519, SD-JWT, Merkle, ZKP, Föderation & WCAG)
 - **[03 – Komplette Software-, Modul- & API-Referenz](docs/handbook/03-software-module-und-api-referenz.md)** (alle 16 Crates, Endpunkte, Austauschbarkeits-Nachweis)
 - **[04 – Durchsuchbares Glossar (A–Z)](docs/handbook/04-glossar-a-bis-z.md)**
-- **[Sicherheitsrichtlinie (`SECURITY.md`)](SECURITY.md)** & **[Sicherheits- & Prüfprotokoll `v0.13.0`](docs/security/sicherheitsprotokoll-v0.13.0.md)**
+- **[Sicherheitsrichtlinie (`SECURITY.md`)](SECURITY.md)** & **[Sicherheits- & Prüfprotokoll `v0.14.0`](docs/security/sicherheitsprotokoll-v0.14.0.md)**
+- **English Documentation:** **[README (EN)](README.en.md)** · **[Handbook (EN)](docs/en/handbook/00-index.md)** · **[Security Policy (EN)](SECURITY.en.md)** · **[Security Protocol `v0.14.0` (EN)](docs/en/security/security-protocol-v0.14.0.md)**
 
 ### Geplante Erweiterung nach Stufenplan
 - **Phase 1 Abschluss (Pilot-Shop):** Live-Abnahme mit **PPCShop (`PPC-CRADIPA-v1`)** & **`ppc-sealservice` (`PPC-SIGNER-v1`)** über `HttpExternalProxy` sowie optionale weitere Shop-/WaWi-Adapter.
@@ -97,8 +103,9 @@ Voraussetzung: Aktuelle Rust-Toolchain (`rustc` / `cargo`).
 # Hinweis bei Google-Drive-Sync unter Windows: Target-Ordner außerhalb von Google Drive legen
 $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\cradipa-target"
 
-# Vollständiger Qualitäts-Check (license-check + fmt + clippy -D warnings + alle Tests inkl. 20-SKU & eigener SBOM)
+# Vollständiger Qualitäts-Check (license-check + version-check DE/EN + fmt + clippy -D warnings + 76 Tests inkl. 20-SKU & eigener SBOM)
 cargo xtask check
+cargo xtask --lang en check
 
 # Eigene BSI-TR-03183-2 CycloneDX-1.6-SBOM reproduzierbar neu erzeugen
 cargo xtask sbom

@@ -192,68 +192,153 @@ fn proxy_allowlist() -> Result<String, String> {
     }
 }
 
-fn handle_cli_subcommand(args: &[String]) -> bool {
+fn is_english_cli(args: &[String]) -> bool {
+    if args
+        .windows(2)
+        .any(|w| w[0] == "--lang" && w[1].eq_ignore_ascii_case("en"))
+    {
+        return true;
+    }
+    env::var("CRADIPA_LANG").is_ok_and(|v| v.trim().to_ascii_lowercase().starts_with("en"))
+}
+
+fn strip_lang_flag(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--lang" && i + 1 < args.len() {
+            i += 2;
+        } else {
+            out.push(args[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
+fn print_cli_help(en: bool) {
+    if en {
+        println!(
+            "CRADiPa Edge Agent v{}\n\
+             Usage:\n\
+               cradipa-edge [--lang en|de]                   Start the local HTTP/API/MCP daemon\n\
+               cradipa-edge [--lang en|de] backup <dir>      Create 10-year backup incl. SHA256SUMS.txt\n\
+               cradipa-edge [--lang en|de] restore <dir>     Verify SHA256SUMS.txt and restore vault\n\
+             Environment: CRADIPA_LANG=de|en (default: de)",
+            env!("CARGO_PKG_VERSION")
+        );
+    } else {
+        println!(
+            "CRADiPa Edge-Agent v{}\n\
+             Verwendung:\n\
+               cradipa-edge [--lang de|en]                   Startet den HTTP/API/MCP-Daemon\n\
+               cradipa-edge [--lang de|en] backup <ordner>   Erstellt 10-Jahres-Backup inkl. SHA256SUMS.txt\n\
+               cradipa-edge [--lang de|en] restore <ordner>  Prüft SHA256SUMS.txt und stellt Vault wieder her\n\
+             Umgebung: CRADIPA_LANG=de|en (Standard: de)",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_cli_subcommand(raw_args: &[String]) -> bool {
+    let en = is_english_cli(raw_args);
+    let args = strip_lang_flag(raw_args);
     let Some(cmd) = args.get(1).map(String::as_str) else {
         return false;
     };
     match cmd {
         "backup" => {
             let Some(dir) = args.get(2) else {
-                eprintln!("Verwendung: cradipa-edge backup <ziel-verzeichnis>");
+                if en {
+                    eprintln!("Usage: cradipa-edge [--lang en|de] backup <target-directory>");
+                } else {
+                    eprintln!("Verwendung: cradipa-edge [--lang de|en] backup <ziel-verzeichnis>");
+                }
                 process::exit(2);
             };
             let vault = build_vault_from_env();
             match export_vault_backup(vault.as_ref(), Path::new(dir)) {
                 Ok(summary) => {
-                    println!(
-                        "CRADiPa 10-Jahres-Backup erfolgreich erstellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge, Manifest-SHA256={})",
-                        summary.directory,
-                        summary.envelopes_count,
-                        summary.epr_entries_count,
-                        summary.audit_entries_count,
-                        summary.manifest_sha256
-                    );
+                    if en {
+                        println!(
+                            "CRADiPa 10-year backup created successfully: {} ({} products, {} EPR entries, {} audit entries, manifest SHA-256={})",
+                            summary.directory,
+                            summary.envelopes_count,
+                            summary.epr_entries_count,
+                            summary.audit_entries_count,
+                            summary.manifest_sha256
+                        );
+                    } else {
+                        println!(
+                            "CRADiPa 10-Jahres-Backup erfolgreich erstellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge, Manifest-SHA256={})",
+                            summary.directory,
+                            summary.envelopes_count,
+                            summary.epr_entries_count,
+                            summary.audit_entries_count,
+                            summary.manifest_sha256
+                        );
+                    }
                 }
                 Err(err) => {
-                    eprintln!("Backup fehlgeschlagen: {err}");
+                    if en {
+                        eprintln!("Backup failed: {err}");
+                    } else {
+                        eprintln!("Backup fehlgeschlagen: {err}");
+                    }
                     process::exit(1);
                 }
             }
         }
         "restore" => {
             let Some(dir) = args.get(2) else {
-                eprintln!("Verwendung: cradipa-edge restore <backup-verzeichnis>");
+                if en {
+                    eprintln!("Usage: cradipa-edge [--lang en|de] restore <backup-directory>");
+                } else {
+                    eprintln!(
+                        "Verwendung: cradipa-edge [--lang de|en] restore <backup-verzeichnis>"
+                    );
+                }
                 process::exit(2);
             };
             let vault = build_vault_from_env();
             match restore_vault_backup(vault.as_ref(), Path::new(dir)) {
                 Ok(summary) => {
-                    println!(
-                        "CRADiPa Backup erfolgreich geprüft & wiederhergestellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge)",
-                        summary.directory,
-                        summary.envelopes_count,
-                        summary.epr_entries_count,
-                        summary.audit_entries_count
-                    );
+                    if en {
+                        println!(
+                            "CRADiPa backup verified & restored successfully: {} ({} products, {} EPR entries, {} audit entries)",
+                            summary.directory,
+                            summary.envelopes_count,
+                            summary.epr_entries_count,
+                            summary.audit_entries_count
+                        );
+                    } else {
+                        println!(
+                            "CRADiPa Backup erfolgreich geprüft & wiederhergestellt: {} ({} Produkte, {} EPR-Buchungen, {} Audit-Einträge)",
+                            summary.directory,
+                            summary.envelopes_count,
+                            summary.epr_entries_count,
+                            summary.audit_entries_count
+                        );
+                    }
                 }
                 Err(err) => {
-                    eprintln!("Restore abgebrochen (Integrität/Fehler): {err}");
+                    if en {
+                        eprintln!("Restore aborted (integrity/error): {err}");
+                    } else {
+                        eprintln!("Restore abgebrochen (Integrität/Fehler): {err}");
+                    }
                     process::exit(1);
                 }
             }
         }
-        "--help" | "-h" | "help" => {
-            println!(
-                "CRADiPa Edge-Agent v{}\n\
-                 Verwendung:\n\
-                   cradipa-edge                      Startet den HTTP/API/MCP-Daemon\n\
-                   cradipa-edge backup <ordner>      Erstellt 10-Jahres-Backup inkl. SHA256SUMS.txt\n\
-                   cradipa-edge restore <ordner>     Prüft SHA256SUMS.txt und stellt Vault wieder her",
-                env!("CARGO_PKG_VERSION")
-            );
-        }
+        "--help" | "-h" | "help" => print_cli_help(en),
         other => {
-            eprintln!("Unbekannter Unterbefehl '{other}'. Nutze --help für Hilfe.");
+            if en {
+                eprintln!("Unknown subcommand '{other}'. Use --help for usage.");
+            } else {
+                eprintln!("Unbekannter Unterbefehl '{other}'. Nutze --help für Hilfe.");
+            }
             process::exit(2);
         }
     }
@@ -379,20 +464,28 @@ async fn main() {
         resolver_base_url,
     });
 
+    let en = is_english_cli(&args);
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .unwrap_or_else(|err| panic!("Bind auf {bind} fehlgeschlagen: {err}"));
-    println!(
-        "CRADiPa Edge-Agent v{} ({environment}) läuft auf http://{bind}",
-        env!("CARGO_PKG_VERSION")
-    );
+    if en {
+        println!(
+            "CRADiPa Edge Agent v{} ({environment}) listening on http://{bind}",
+            env!("CARGO_PKG_VERSION")
+        );
+    } else {
+        println!(
+            "CRADiPa Edge-Agent v{} ({environment}) läuft auf http://{bind}",
+            env!("CARGO_PKG_VERSION")
+        );
+    }
     axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+        .with_graceful_shutdown(shutdown_signal(en))
         .await
         .expect("HTTP-Server-Fehler");
 }
 
-async fn shutdown_signal() {
+async fn shutdown_signal(en: bool) {
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;
     };
@@ -411,7 +504,11 @@ async fn shutdown_signal() {
         () = ctrl_c => {},
         () = terminate => {},
     }
-    println!("CRADiPa Edge-Agent beendet sich geordnet (Graceful Shutdown)...");
+    if en {
+        println!("CRADiPa Edge Agent shutting down cleanly (Graceful Shutdown)...");
+    } else {
+        println!("CRADiPa Edge-Agent beendet sich geordnet (Graceful Shutdown)...");
+    }
 }
 
 fn parse_issuer_seed_from_env() -> Result<Option<[u8; 32]>, String> {

@@ -15,12 +15,44 @@ use std::env;
 use std::fs;
 use std::process::ExitCode;
 
+fn is_en(args: &[String]) -> bool {
+    if args
+        .windows(2)
+        .any(|w| w[0] == "--lang" && w[1].eq_ignore_ascii_case("en"))
+    {
+        return true;
+    }
+    env::var("CRADIPA_LANG").is_ok_and(|v| v.trim().to_ascii_lowercase().starts_with("en"))
+}
+
+fn strip_lang_flag(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--lang" && i + 1 < args.len() {
+            i += 2;
+        } else {
+            out.push(args[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().collect();
+    let raw_args: Vec<String> = env::args().collect();
+    let en = is_en(&raw_args);
+    let args = strip_lang_flag(&raw_args);
     if args.len() != 4 {
-        eprintln!(
-            "Verwendung:\n  cradipa-verify zk <proof.json> <public_key_hex>\n  cradipa-verify sd-jwt <token_oder_datei> <public_key_hex>"
-        );
+        if en {
+            eprintln!(
+                "Usage:\n  cradipa-verify [--lang en|de] zk <proof.json> <public_key_hex>\n  cradipa-verify [--lang en|de] sd-jwt <token_or_file> <public_key_hex>"
+            );
+        } else {
+            eprintln!(
+                "Verwendung:\n  cradipa-verify [--lang de|en] zk <proof.json> <public_key_hex>\n  cradipa-verify [--lang de|en] sd-jwt <token_oder_datei> <public_key_hex>"
+            );
+        }
         return ExitCode::from(2);
     }
 
@@ -33,7 +65,11 @@ fn main() -> ExitCode {
             let content = match fs::read_to_string(input_arg) {
                 Ok(c) => c,
                 Err(err) => {
-                    eprintln!("Fehler beim Lesen von '{input_arg}': {err}");
+                    if en {
+                        eprintln!("Failed to read '{input_arg}': {err}");
+                    } else {
+                        eprintln!("Fehler beim Lesen von '{input_arg}': {err}");
+                    }
                     return ExitCode::FAILURE;
                 }
             };
@@ -50,7 +86,11 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(err) => {
-                    eprintln!("ZK-Verifikation fehlgeschlagen: {err}");
+                    if en {
+                        eprintln!("ZK verification failed: {err}");
+                    } else {
+                        eprintln!("ZK-Verifikation fehlgeschlagen: {err}");
+                    }
                     ExitCode::FAILURE
                 }
             }
@@ -70,13 +110,21 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(err) => {
-                    eprintln!("SD-JWT-Verifikation fehlgeschlagen: {err}");
+                    if en {
+                        eprintln!("SD-JWT verification failed: {err}");
+                    } else {
+                        eprintln!("SD-JWT-Verifikation fehlgeschlagen: {err}");
+                    }
                     ExitCode::FAILURE
                 }
             }
         }
         other => {
-            eprintln!("Unbekannter Modus '{other}'. Erlaubt: 'zk' oder 'sd-jwt'.");
+            if en {
+                eprintln!("Unknown mode '{other}'. Allowed: 'zk' or 'sd-jwt'.");
+            } else {
+                eprintln!("Unbekannter Modus '{other}'. Erlaubt: 'zk' oder 'sd-jwt'.");
+            }
             ExitCode::from(2)
         }
     }

@@ -10,29 +10,33 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*;" />
-  <title>CRADiPa Edge – KMU Compliance-Dashboard</title>
+  <title data-i18n="page_title">CRADiPa Edge – KMU Compliance-Dashboard</title>
   <link rel="stylesheet" href="./dashboard.css" />
 </head>
 <body>
   <header class="topbar">
     <div>
-      <h1>CRADiPa Edge – KMU Compliance-Dashboard</h1>
-      <p class="subtitle">CRA · DPP/ESPR · BatterieVO · PPWR/EPR · GPSR · EmpCo · EU Data Act · AI Act</p>
+      <h1 data-i18n="header_title">CRADiPa Edge – KMU Compliance-Dashboard</h1>
+      <p class="subtitle" data-i18n="header_subtitle">CRA · DPP/ESPR · BatterieVO · PPWR/EPR · GPSR · EmpCo · EU Data Act · AI Act</p>
     </div>
     <div class="connection-bar">
-      <label for="edge-url">Edge-Agent URL</label>
+      <div class="lang-switch" role="group" aria-label="Sprache / Language">
+        <button id="btn-lang-de" type="button" class="btn btn-lang" data-lang="de" aria-pressed="true">DE</button>
+        <button id="btn-lang-en" type="button" class="btn btn-lang" data-lang="en" aria-pressed="false">EN</button>
+      </div>
+      <label for="edge-url" data-i18n="edge_url_label">Edge-Agent URL</label>
       <input id="edge-url" type="url" value="http://127.0.0.1:8787" />
-      <button id="btn-refresh" type="button" class="btn btn-primary">Verbinden &amp; Laden</button>
-      <span id="health-badge" class="badge badge-neutral" role="status">Nicht verbunden</span>
+      <button id="btn-refresh" type="button" class="btn btn-primary" data-i18n="btn_connect">Verbinden &amp; Laden</button>
+      <span id="health-badge" class="badge badge-neutral" role="status" data-i18n="status_disconnected">Nicht verbunden</span>
     </div>
   </header>
 
   <main class="container">
     <section class="panel" aria-labelledby="sec-skus">
       <div class="panel-header">
-        <h2 id="sec-skus">1. Produkt-Compliance-Ampel (SKU-Übersicht)</h2>
+        <h2 id="sec-skus" data-i18n="sec_skus">1. Produkt-Compliance-Ampel (SKU-Übersicht)</h2>
         <div class="filters">
-          <label for="eval-country">Zielland</label>
+          <label for="eval-country" data-i18n="target_country">Zielland</label>
           <select id="eval-country">
             <option value="DE" selected>DE</option>
             <option value="AT">AT</option>
@@ -47,15 +51,15 @@
           <thead>
             <tr>
               <th>GTIN</th>
-              <th>Produkt</th>
-              <th>Ampel</th>
-              <th>Offene Befunde</th>
-              <th>Freigabe</th>
-              <th>Aktionen</th>
+              <th data-i18n="th_product">Produkt</th>
+              <th data-i18n="th_status">Ampel</th>
+              <th data-i18n="th_findings">Offene Befunde</th>
+              <th data-i18n="th_approval">Freigabe</th>
+              <th data-i18n="th_actions">Aktionen</th>
             </tr>
           </thead>
           <tbody id="sku-tbody">
-            <tr><td colspan="6" class="muted">Auf „Verbinden &amp; Laden“ klicken, um Produkte vom lokalen Edge-Agent abzurufen.</td></tr>
+            <tr><td colspan="6" class="muted" data-i18n="sku_empty_hint">Auf „Verbinden &amp; Laden“ klicken, um Produkte vom lokalen Edge-Agent abzurufen.</td></tr>
           </tbody>
         </table>
       </div>
@@ -63,27 +67,27 @@
 
     <div class="grid-two">
       <section class="panel" aria-labelledby="sec-approve">
-        <h2 id="sec-approve">2. Dokumentierte Human-Approval-Freigabe (R-07)</h2>
+        <h2 id="sec-approve" data-i18n="sec_approve">2. Dokumentierte Human-Approval-Freigabe (R-07)</h2>
         <form id="approve-form" class="form-grid">
           <label for="approve-gtin">GTIN</label>
           <input id="approve-gtin" required placeholder="4023125030574" />
-          <label for="approve-actor">Freigegeben durch</label>
-          <input id="approve-actor" required placeholder="Name / Rolle" />
-          <label for="approve-sha">Nachweis SHA-256 (optional, z. B. EU-DoC)</label>
-          <input id="approve-sha" placeholder="64 Hex-Zeichen" />
-          <label for="approve-notes">Notiz</label>
-          <input id="approve-notes" placeholder="EU-DoC & Support-Frist geprüft" />
-          <button type="submit" class="btn btn-primary">Freigabe speichern &amp; im Audit-Log protokollieren</button>
+          <label for="approve-actor" data-i18n="lbl_approved_by">Freigegeben durch</label>
+          <input id="approve-actor" required data-i18n-placeholder="ph_approved_by" placeholder="Name / Rolle" />
+          <label for="approve-sha" data-i18n="lbl_evidence_sha">Nachweis SHA-256 (optional, z. B. EU-DoC)</label>
+          <input id="approve-sha" data-i18n-placeholder="ph_evidence_sha" placeholder="64 Hex-Zeichen" />
+          <label for="approve-notes" data-i18n="lbl_notes">Notiz</label>
+          <input id="approve-notes" data-i18n-placeholder="ph_notes" placeholder="EU-DoC &amp; Support-Frist geprüft" />
+          <button type="submit" class="btn btn-primary" data-i18n="btn_save_approval">Freigabe speichern &amp; im Audit-Log protokollieren</button>
         </form>
         <pre id="approve-output" class="output" aria-live="polite"></pre>
       </section>
 
       <section class="panel" aria-labelledby="sec-supplier">
-        <h2 id="sec-supplier">3. 1-Klick-Lieferantenanfrage (DE / EN)</h2>
+        <h2 id="sec-supplier" data-i18n="sec_supplier">3. 1-Klick-Lieferantenanfrage (DE / EN)</h2>
         <div class="inline-form">
           <label for="supplier-gtin">GTIN</label>
           <input id="supplier-gtin" placeholder="4023125030574" />
-          <button id="btn-supplier" type="button" class="btn btn-secondary">Anfrage generieren</button>
+          <button id="btn-supplier" type="button" class="btn btn-secondary" data-i18n="btn_generate_request">Anfrage generieren</button>
         </div>
         <pre id="supplier-output" class="output" aria-live="polite"></pre>
       </section>
@@ -91,29 +95,29 @@
 
     <div class="grid-two">
       <section class="panel" aria-labelledby="sec-enisa">
-        <h2 id="sec-enisa">4. CRA Art. 14 – ENISA-SRP 24h / 72h / 14d Assistent</h2>
+        <h2 id="sec-enisa" data-i18n="sec_enisa">4. CRA Art. 14 – ENISA-SRP 24h / 72h / 14d Assistent</h2>
         <form id="enisa-form" class="form-grid">
-          <label for="enisa-gtin">Betroffene GTIN</label>
+          <label for="enisa-gtin" data-i18n="lbl_affected_gtin">Betroffene GTIN</label>
           <input id="enisa-gtin" required placeholder="4023125030574" />
-          <label for="enisa-cve">CVE / Vorfallskennung</label>
+          <label for="enisa-cve" data-i18n="lbl_cve">CVE / Vorfallskennung</label>
           <input id="enisa-cve" required placeholder="CVE-2026-00001" />
-          <label for="enisa-detected">Kenntniserlangung (UTC RFC 3339)</label>
+          <label for="enisa-detected" data-i18n="lbl_detected">Kenntniserlangung (UTC RFC 3339)</label>
           <input id="enisa-detected" required />
-          <label for="enisa-summary">Kurzbeschreibung</label>
-          <input id="enisa-summary" required placeholder="Aktiv ausgenutzte Schwachstelle in Firmware" />
-          <button type="submit" class="btn btn-danger">ENISA-SRP-Entwurf &amp; Fristen berechnen</button>
+          <label for="enisa-summary" data-i18n="lbl_summary">Kurzbeschreibung</label>
+          <input id="enisa-summary" required data-i18n-placeholder="ph_summary" placeholder="Aktiv ausgenutzte Schwachstelle in Firmware" />
+          <button type="submit" class="btn btn-danger" data-i18n="btn_enisa_draft">ENISA-SRP-Entwurf &amp; Fristen berechnen</button>
         </form>
         <pre id="enisa-output" class="output" aria-live="polite"></pre>
       </section>
 
       <section class="panel" aria-labelledby="sec-epr">
-        <h2 id="sec-epr">5. Nationale EPR-Meldungen (DE / AT / FR / IT / PL)</h2>
+        <h2 id="sec-epr" data-i18n="sec_epr">5. Nationale EPR-Meldungen (DE / AT / FR / IT / PL)</h2>
         <div class="form-grid">
-          <label for="epr-period">Periode (z. B. 2027 oder 2027-02)</label>
+          <label for="epr-period" data-i18n="lbl_epr_period">Periode (z. B. 2027 oder 2027-02)</label>
           <input id="epr-period" value="2027" />
-          <label for="epr-home">Händler-Sitzland (PPWR Art. 45 Check)</label>
+          <label for="epr-home" data-i18n="lbl_epr_home">Händler-Sitzland (PPWR Art. 45 Check)</label>
           <input id="epr-home" value="AT" maxlength="2" />
-          <label for="epr-lucid">LUCID-Reg.-Nr. (nur DE XML)</label>
+          <label for="epr-lucid" data-i18n="lbl_epr_lucid">LUCID-Reg.-Nr. (nur DE XML)</label>
           <input id="epr-lucid" value="DE0000000000000" />
         </div>
         <div class="btn-row">
@@ -130,30 +134,30 @@
 
     <section class="panel" aria-labelledby="sec-audit">
       <div class="panel-header">
-        <h2 id="sec-audit">6. Compliance-Audit-Log</h2>
-        <button id="btn-reload-audit" type="button" class="btn btn-secondary">Audit-Log aktualisieren</button>
+        <h2 id="sec-audit" data-i18n="sec_audit">6. Compliance-Audit-Log</h2>
+        <button id="btn-reload-audit" type="button" class="btn btn-secondary" data-i18n="btn_reload_audit">Audit-Log aktualisieren</button>
       </div>
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Zeitstempel (UTC)</th>
-              <th>Akteur</th>
-              <th>Aktion</th>
+              <th data-i18n="th_timestamp">Zeitstempel (UTC)</th>
+              <th data-i18n="th_actor">Akteur</th>
+              <th data-i18n="th_action">Aktion</th>
               <th>GTIN</th>
-              <th>Detail</th>
+              <th data-i18n="th_detail">Detail</th>
             </tr>
           </thead>
           <tbody id="audit-tbody">
-            <tr><td colspan="5" class="muted">Noch keine Audit-Einträge geladen.</td></tr>
+            <tr><td colspan="5" class="muted" data-i18n="audit_empty_hint">Noch keine Audit-Einträge geladen.</td></tr>
           </tbody>
         </table>
       </div>
     </section>
   </main>
 
-  <footer class="footer">
-    CRADiPa Edge Dashboard (Apache-2.0) · 100 % lokal · Zero-Tracking · Striktes CSP (<code>style-src 'self'</code>, <code>script-src 'self'</code>)
+  <footer class="footer" data-i18n="footer_text">
+    CRADiPa Edge Dashboard (Apache-2.0) · 100 % lokal · Zero-Tracking · Striktes CSP (style-src 'self', script-src 'self')
   </footer>
   <script type="module" src="./dashboard.js"></script>
 </body>

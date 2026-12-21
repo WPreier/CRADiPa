@@ -7,6 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # 01 – Einführung & EU-Gesetze einfach erklärt (wie für eine Schulklasse)
 
+> 🌐 **Sprache / Language:** **Deutsch** · [English](../en/handbook/01-introduction-and-eu-laws-explained.md)  
 > **Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant) · **Lizenz:** Apache License 2.0
 
 ---
@@ -81,6 +82,20 @@ Die **PPWR** gilt als direktes EU-Gesetz bereits **seit 12. August 2026**. Für 
 > **Schulklassen-Analogie: Das „Impressum" direkt auf jeder Produktseite.**
 
 Seit dem **13. Dezember 2024** muss auf jeder Online-Produktseite stehen: Wer hat das Produkt hergestellt (Name, Postadresse, E-Mail/URL)? Und wenn der Hersteller außerhalb der EU sitzt (z. B. China, USA, Taiwan, Südkorea, Japan, Großbritannien – in unserem 20-Produkte-Test waren das **50 % aller Produkte!**), wer ist die **EU-verantwortliche Person**? Plus alle Sicherheits- und Warnhinweise.
+
+---
+
+### 2.5 Weitere 2026/2027-EU-Pflichten im `CCE v0.2` (von EmpCo bis MaschinenVO & AI Act)
+> **Schulklassen-Analogie: Die zusätzlichen Beipackzettel, die 2026 und 2027 für moderne Elektronik dazukommen.**
+
+Ab `CRADiPa v0.13.0` (`CCE v0.2` und Regelwerk `eu-core-2026.12.2`) prüft CRADiPa zusätzlich die sieben angrenzenden EU-Rechtsakte, die kleine Elektronik-Shops in 2026/2027 direkt betreffen:
+1. **EmpCo (EU 2024/825, seit 27.09.2026) & Recht auf Reparatur / R2R (EU 2024/1799, seit 31.07.2026):** Keine unbewiesenen „Grün/Klimaneutral"-Werbeversprechen, klare Anzeige der Software-Update-Dauer sowie Link zum Reparatur-Informationsformular (`EMPCO-01`, `EMPCO-02`).
+2. **EU Data Act (EU 2023/2854, Art. 3 Abs. 1 seit 12.09.2026):** Vernetzte IoT-Geräte (Smart-Plugs, Kameras, Router) müssen schon vor dem Kauf informieren, welche Nutzungsdaten anfallen und wie der Kunde darauf zugreift (`DATA-ACT-01`).
+3. **Neue Produkthaftungsrichtlinie – PLD (EU 2024/2853, Umsetzung 09.12.2026):** Software und KI-Updates gelten ausdrücklich als Produkt – fehlende Nachweise führen zur Beweislastumkehr. Deshalb speichert CRADiPa menschliche Freigaben (`human_approval`) und 10-Jahres-Archive (`cradipa-edge backup` mit `SHA256SUMS.txt`).
+4. **EU-Maschinenverordnung (EU 2023/1230, ab 20.01.2027):** Vernetzte Maschinen (z. B. Mähroboter, 3D-Drucker, smarte Werkzeuge) brauchen CE-Nachweis und digitale Betriebsanleitung (`MACH-2027-01`).
+5. **BatterieVO Lieferketten-Due-Diligence (Art. 48 / Omnibus IV EU 2025/1561, ab 18.08.2027):** Dokumentierte Sorgfaltspflicht für relevante Batterie-Lieferketten (`BAT-2027-DD-01`).
+6. **EU AI Act als Produktmerkmal (EU 2024/1689, 2026–2028):** Transparenzpflicht für KI-Interaktion (Art. 50) und Stichtags-Prüfung für Hochrisiko-KI (Anhang III ab 02.12.2027, Anhang I ab 02.08.2028, `AI-ACT-01`).
+7. **RED Delegated Act (EU 2022/30 / EN 18031):** Cybersicherheits-Übergangsbrücke für Funk-/WLAN-/Bluetooth-Geräte bis zur CRA-Vollanwendung am 11.12.2027 (`RED-DA-01`).
 
 ---
 

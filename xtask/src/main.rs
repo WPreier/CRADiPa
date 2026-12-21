@@ -71,14 +71,35 @@ fn check_headers_in_dir(dir: &Path, failures: &mut Vec<String>) -> Result<(), St
     Ok(())
 }
 
-fn run_license_check() -> Result<(), String> {
+fn is_english_xtask(args: &[String]) -> bool {
+    if args
+        .windows(2)
+        .any(|w| w[0] == "--lang" && w[1].eq_ignore_ascii_case("en"))
+    {
+        return true;
+    }
+    env::var("CRADIPA_LANG").is_ok_and(|v| v.trim().to_ascii_lowercase().starts_with("en"))
+}
+
+fn run_license_check(en: bool) -> Result<(), String> {
     let mut failures = Vec::new();
     check_headers_in_dir(Path::new("."), &mut failures)?;
     if failures.is_empty() {
-        println!(
-            "Lizenz- & Co-Autoren-Prüfung bestanden (Apache-2.0 in allen .rs/.md/.rego/.js/.css/.html Dateien)."
-        );
+        if en {
+            println!(
+                "License & co-author check passed (Apache-2.0 across all .rs/.md/.rego/.js/.css/.html files)."
+            );
+        } else {
+            println!(
+                "Lizenz- & Co-Autoren-Prüfung bestanden (Apache-2.0 in allen .rs/.md/.rego/.js/.css/.html Dateien)."
+            );
+        }
         Ok(())
+    } else if en {
+        Err(format!(
+            "License/co-author check failed:\n  - {}",
+            failures.join("\n  - ")
+        ))
     } else {
         Err(format!(
             "Lizenz-/Co-Autoren-Prüfung fehlgeschlagen:\n  - {}",
@@ -87,8 +108,8 @@ fn run_license_check() -> Result<(), String> {
     }
 }
 
-/// Prüft einheitliche Versionspflege über Cargo.toml, README.md und CHANGELOG.md (CR-04).
-fn run_version_check() -> Result<(), String> {
+/// Prüft einheitliche Versionspflege über Cargo.toml, README(.en).md und CHANGELOG(.en).md (CR-04).
+fn run_version_check(en: bool) -> Result<(), String> {
     let cargo_toml = fs::read_to_string("Cargo.toml")
         .map_err(|err| format!("Cargo.toml nicht lesbar: {err}"))?;
     let mut in_workspace_pkg = false;
@@ -106,25 +127,39 @@ fn run_version_check() -> Result<(), String> {
         "Konnte [workspace.package].version in Cargo.toml nicht finden".to_string()
     })?;
 
-    let readme =
-        fs::read_to_string("README.md").map_err(|err| format!("README.md nicht lesbar: {err}"))?;
     let expected_readme_tag = format!("v{version}");
-    if !readme.contains(&expected_readme_tag) {
-        return Err(format!(
-            "CR-04 Versions-Abweichung: README.md enthält nicht '{expected_readme_tag}' (Cargo.toml: {version})"
-        ));
+    for readme_path in ["README.md", "README.en.md"] {
+        if readme_path == "README.en.md" && !Path::new(readme_path).exists() {
+            continue;
+        }
+        let readme = fs::read_to_string(readme_path)
+            .map_err(|err| format!("{readme_path} nicht lesbar: {err}"))?;
+        if !readme.contains(&expected_readme_tag) {
+            return Err(format!(
+                "CR-04 Versions-Abweichung: {readme_path} enthält nicht '{expected_readme_tag}' (Cargo.toml: {version})"
+            ));
+        }
     }
 
-    let changelog = fs::read_to_string("CHANGELOG.md")
-        .map_err(|err| format!("CHANGELOG.md nicht lesbar: {err}"))?;
     let expected_changelog_hdr = format!("## [{version}]");
-    if !changelog.contains(&expected_changelog_hdr) {
-        return Err(format!(
-            "CR-04 Versions-Abweichung: CHANGELOG.md enthält keinen Abschnitt '{expected_changelog_hdr}'"
-        ));
+    for changelog_path in ["CHANGELOG.md", "CHANGELOG.en.md"] {
+        if changelog_path == "CHANGELOG.en.md" && !Path::new(changelog_path).exists() {
+            continue;
+        }
+        let changelog = fs::read_to_string(changelog_path)
+            .map_err(|err| format!("{changelog_path} nicht lesbar: {err}"))?;
+        if !changelog.contains(&expected_changelog_hdr) {
+            return Err(format!(
+                "CR-04 Versions-Abweichung: {changelog_path} enthält keinen Abschnitt '{expected_changelog_hdr}'"
+            ));
+        }
     }
 
-    println!("CR-04 Versions-Konsistenzprüfung bestanden (einheitlich v{version}).");
+    if en {
+        println!("CR-04 version consistency check passed (consistent v{version}).");
+    } else {
+        println!("CR-04 Versions-Konsistenzprüfung bestanden (einheitlich v{version}).");
+    }
     Ok(())
 }
 
@@ -251,11 +286,20 @@ fn run_generate_sbom() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let task = env::args().nth(1).unwrap_or_else(|| "check".to_string());
+    let args: Vec<String> = env::args().collect();
+    let en = is_english_xtask(&args);
+    let task = args
+        .iter()
+        .skip(1)
+        .find(|a| {
+            !a.starts_with("--") && !a.eq_ignore_ascii_case("en") && !a.eq_ignore_ascii_case("de")
+        })
+        .cloned()
+        .unwrap_or_else(|| "check".to_string());
 
     let result = match task.as_str() {
-        "check" => run_license_check()
-            .and_then(|()| run_version_check())
+        "check" => run_license_check(en)
+            .and_then(|()| run_version_check(en))
             .and_then(|()| run_cargo(&["fmt", "--all", "--", "--check"]))
             .and_then(|()| {
                 run_cargo(&[
@@ -268,20 +312,32 @@ fn main() -> ExitCode {
                 ])
             })
             .and_then(|()| run_cargo(&["test", "--workspace"])),
-        "license-check" => run_license_check(),
-        "version-check" => run_version_check(),
+        "license-check" => run_license_check(en),
+        "version-check" => run_version_check(en),
         "sbom" => run_generate_sbom(),
         "fmt" => run_cargo(&["fmt", "--all"]),
         "test" => run_cargo(&["test", "--workspace"]),
-        other => Err(format!(
-            "Unbekannter Task '{other}'. Verfügbar: check, license-check, version-check, sbom, fmt, test"
-        )),
+        other => {
+            if en {
+                Err(format!(
+                    "Unknown task '{other}'. Available: check, license-check, version-check, sbom, fmt, test"
+                ))
+            } else {
+                Err(format!(
+                    "Unbekannter Task '{other}'. Verfügbar: check, license-check, version-check, sbom, fmt, test"
+                ))
+            }
+        }
     };
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("xtask Fehler: {msg}");
+            if en {
+                eprintln!("xtask error: {msg}");
+            } else {
+                eprintln!("xtask Fehler: {msg}");
+            }
             ExitCode::FAILURE
         }
     }

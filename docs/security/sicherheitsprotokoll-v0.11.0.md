@@ -7,6 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # Sicherheits- & Prüfprotokoll – CRADiPa `v0.11.0`
 
+> 🌐 **Sprache / Language:** **Deutsch** · [English](../en/security/security-protocol-v0.11.0.md)  
 > **Prüfdatum:** 2026-12-10 · **Software-Version:** `CRADiPa v0.11.0` · **Status:** ✅ Freigegeben für Tag & GitHub-Release  
 > **Prüfer / Co-Autoren:** Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)  
 > **Rechts- & Normbezug:** EU CRA (EU 2024/2847), BSI TR-03183-2, RFC 9901 (SD-JWT), RFC 4231 (HMAC-SHA256), OWASP ASVS L2, EN 18219–18222

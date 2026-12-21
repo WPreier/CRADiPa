@@ -109,7 +109,14 @@ impl McpRouter {
                     }
                 }),
             ),
-            "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
+            "tools/list" => {
+                let lang = req
+                    .params
+                    .get("lang")
+                    .and_then(Value::as_str)
+                    .unwrap_or("de");
+                ok_response(id, json!({ "tools": tool_definitions(lang) }))
+            }
             "tools/call" => self.handle_tool_call(id, &req.params),
             other => error_response(id, -32601, &format!("Unbekannte MCP-Methode: {other}")),
         };
@@ -227,25 +234,46 @@ fn call_validate_gtin(args: &Value) -> Result<Value, String> {
     }
 }
 
-fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "cradipa_validate_gtin",
-            "description": "Validiert eine GS1 GTIN (8/12/13/14) inkl. Prüfziffer und erzeugt die GS1 Digital Link URI."
-        },
-        {
-            "name": "cradipa_evaluate_product",
-            "description": "Prüft ein CRADiPa Compliance Envelope (CCE v0.1) gegen die konfigurierte EU-Policy-Engine (CRA/DPP/Batterie/PPWR/GPSR)."
-        },
-        {
-            "name": "cradipa_assess_ppwr_carton",
-            "description": "Berechnet das PPWR Art. 24 Leervolumen für Verkaufsverpackungen in einem Versandkarton (Grenzwert <= 50 %)."
-        },
-        {
-            "name": "cradipa_generate_dpp_qr",
-            "description": "Erzeugt einen EN-18220-konformen GS1-Digital-Link-QR-Code als SVG."
-        }
-    ])
+fn tool_definitions(lang: &str) -> Value {
+    if lang.trim().to_ascii_lowercase().starts_with("en") {
+        json!([
+            {
+                "name": "cradipa_validate_gtin",
+                "description": "Validates a GS1 GTIN (8/12/13/14) including check digit and builds the GS1 Digital Link URI."
+            },
+            {
+                "name": "cradipa_evaluate_product",
+                "description": "Evaluates a CRADiPa Compliance Envelope (CCE v0.1/v0.2) against the configured EU Policy Engine (CRA/DPP/Battery/PPWR/GPSR/EmpCo/Data Act/AI Act/Machinery)."
+            },
+            {
+                "name": "cradipa_assess_ppwr_carton",
+                "description": "Calculates PPWR Art. 24 empty-space ratio and 3D orthogonal packing fit for sales boxes in a shipping carton (limit <= 50%)."
+            },
+            {
+                "name": "cradipa_generate_dpp_qr",
+                "description": "Generates an EN 18220 compliant GS1 Digital Link QR code as SVG."
+            }
+        ])
+    } else {
+        json!([
+            {
+                "name": "cradipa_validate_gtin",
+                "description": "Validiert eine GS1 GTIN (8/12/13/14) inkl. Prüfziffer und erzeugt die GS1 Digital Link URI."
+            },
+            {
+                "name": "cradipa_evaluate_product",
+                "description": "Prüft ein CRADiPa Compliance Envelope (CCE v0.1/v0.2) gegen die konfigurierte EU-Policy-Engine (CRA/DPP/Batterie/PPWR/GPSR/EmpCo/Data Act/AI Act/MaschinenVO)."
+            },
+            {
+                "name": "cradipa_assess_ppwr_carton",
+                "description": "Berechnet das PPWR Art. 24 Leervolumen inkl. 3D-Packprüfung für Verkaufsverpackungen in einem Versandkarton (Grenzwert <= 50 %)."
+            },
+            {
+                "name": "cradipa_generate_dpp_qr",
+                "description": "Erzeugt einen EN-18220-konformen GS1-Digital-Link-QR-Code als SVG."
+            }
+        ])
+    }
 }
 
 fn ok_response(id: Value, result: Value) -> JsonRpcResponse {
@@ -307,9 +335,35 @@ mod tests {
             params: json!({}),
         };
         let list_resp = router.handle_request(&list_req).unwrap();
-        assert_eq!(
-            list_resp.result.unwrap()["tools"].as_array().unwrap().len(),
-            4
+        let tools_de = list_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(tools_de.len(), 4);
+        assert!(
+            tools_de[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Validiert")
+        );
+
+        let list_en_req = JsonRpcRequest {
+            jsonrpc: "2.0".to_string(),
+            id: Some(json!(3)),
+            method: "tools/list".to_string(),
+            params: json!({ "lang": "en" }),
+        };
+        let list_en_resp = router.handle_request(&list_en_req).unwrap();
+        let tools_en = list_en_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(tools_en.len(), 4);
+        assert!(
+            tools_en[0]["description"]
+                .as_str()
+                .unwrap()
+                .contains("Validates")
         );
     }
 

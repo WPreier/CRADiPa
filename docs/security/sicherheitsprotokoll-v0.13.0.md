@@ -7,6 +7,7 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # CRADiPa Sicherheits- & Prüfprotokoll `v0.13.0`
 
+> 🌐 **Sprache / Language:** **Deutsch** · [English](../en/security/security-protocol-v0.13.0.md)  
 > **Release:** `WPreier/CRADiPa v0.13.0` · **Plan-Referenz:** `WPreier/CRADiPa-Plan v0.13.0` (`ADR-0018`)  
 > **Datum:** 21. Dezember 2026 · **Prüfumfang:** 16 Rust-Crates, 74 lokale Tests (76 inkl. Linux-SQLite-CI), `wasm32-unknown-unknown`, CycloneDX-1.6-SBOM (140 Komponenten)
 

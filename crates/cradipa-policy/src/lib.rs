@@ -36,7 +36,7 @@ pub struct RegorusPolicyEngine {
 }
 
 impl RegorusPolicyEngine {
-    /// Erzeugt die Engine mit dem eingebetteten EU-Basis-Regelpaket (`eu-core-2026.12.1`).
+    /// Erzeugt die Engine mit dem eingebetteten EU-Basis-Regelpaket (`eu-core-2026.12.2`).
     #[must_use]
     pub fn with_default_eu_pack() -> Self {
         Self {
@@ -244,6 +244,121 @@ impl PolicyEvaluator for RegorusPolicyEngine {
 #[must_use]
 pub fn today_utc() -> String {
     time::OffsetDateTime::now_utc().date().to_string()
+}
+
+/// Übersetzt die Befundmeldungen einer [`PolicyDecision`] ins Englische, wenn `lang` mit `"en"` beginnt.
+/// Für `"de"` (Standard) oder unbekannte Codes bleiben die deutschen Originalmeldungen unverändert.
+pub fn localize_policy_decision(decision: &mut PolicyDecision, lang: &str) {
+    if !lang.trim().to_ascii_lowercase().starts_with("en") {
+        return;
+    }
+    for finding in &mut decision.findings {
+        if let Some(en_msg) = english_message_for_finding(finding) {
+            finding.message = en_msg;
+        }
+    }
+}
+
+fn english_message_for_finding(finding: &PolicyFinding) -> Option<String> {
+    if let Some(country) = finding
+        .rule_id
+        .strip_prefix("WEEE-")
+        .and_then(|s| s.strip_suffix("-01"))
+    {
+        return Some(format!(
+            "Target country {country} active: Product falls under WEEE/ElektroG, but {country} is missing from dpp_physical_circularity.weee_registered_countries."
+        ));
+    }
+
+    let msg: &str = match finding.rule_id.as_str() {
+        "GPSR-001" => {
+            "Non-EU manufacturer without a designated EU Responsible Person (mandatory on product detail page under GPSR Art. 19)."
+        }
+        "CRA-001" => {
+            "Actively exploited vulnerability (KEV > 0) detected: review sales, contact manufacturer, or initiate ENISA SRP notification (24h/72h)."
+        }
+        "CRA-002" => {
+            if finding.message.contains("Klasse II") {
+                "CRA Annex III Class II: verify heightened conformity assessment."
+            } else if finding.message.contains("Annex IV") {
+                "CRA Annex IV critical: verify mandatory third-party/EUCC conformity assessment."
+            } else {
+                "CRA Annex III Class I: verify conformity assessment."
+            }
+        }
+        "CRA-003" => {
+            "Own-brand product (quasi-manufacturer under CRA Art. 21) requires a CycloneDX/SPDX SBOM commitment and defined support period end."
+        }
+        "CRA-004" => "CRA-regulated product has no confirmed CE marking.",
+        "MACH-2027-01" => {
+            "Verify digital operating instructions and CE conformity evidence under Machinery Regulation (EU) 2023/1230."
+        }
+        "BAT-2027-01" => {
+            "EU Battery Regulation Art. 11 (deadline 2027-02-18): portable battery not marked as user-replaceable – verify manufacturer evidence or exemption."
+        }
+        "BAT-2027-02" => {
+            "Battery DPP scope detected, but no battery_passport_uri / EU DPP Registry UID is recorded yet."
+        }
+        "BAT-2027-DD-01" => {
+            "EU Battery Regulation Art. 48 (deadline 2027-08-18): supply-chain due-diligence evidence is missing or unconfirmed."
+        }
+        "AI-ACT-01" => {
+            if finding.message.contains("Anhang III") {
+                "EU AI Act Annex III (high-risk AI, deadline 2027-12-02): verify conformity assessment, risk management, and technical documentation."
+            } else if finding.message.contains("Anhang I") {
+                "EU AI Act Annex I (embedded AI safety component, deadline 2028-08-02): verify conformity assessment."
+            } else {
+                "EU AI Act Art. 50: verify transparency and disclosure obligations for AI interaction or synthetic content."
+            }
+        }
+        "DATA-ACT-01" => {
+            "EU Data Act Art. 3(1): connected product requires pre-contractual user data access notice (data_act_iot.user_data_access_uri)."
+        }
+        "EMPCO-01" => {
+            "EmpCo (EU 2024/825): unsubstantiated sustainability/environmental claim detected – provide certified evidence or remove claim."
+        }
+        "EMPCO-02" => {
+            "EmpCo / Right-to-Repair: specify minimum software update period (software_update_period_months) for this digital product."
+        }
+        "RED-DA-01" => {
+            "RED Delegated Act (EN 18031): radio/IoT product requires confirmed RED-DA compliance until the full CRA deadline on 2027-12-11."
+        }
+        "PPWR-001" => {
+            "No sales packaging materials/weights maintained – EPR reporting (LUCID/ARA/CITEO/CONAI) is incomplete."
+        }
+        "PPWR-FR-01" => {
+            "Target country FR active: French sorting label (Triman / Info-tri) missing in ppwr_packaging.sorting_labels['FR']."
+        }
+        "PPWR-IT-01" => {
+            "Target country IT active: Italian digital environmental label (material code + disposal) missing in ppwr_packaging.sorting_labels['IT']."
+        }
+        "PPWR-ES-01" => {
+            "Target country ES active: Spanish packaging sorting label (RD 1055/2022 / Ecoembes Contenedor) missing in ppwr_packaging.sorting_labels['ES']."
+        }
+        "PPWR-NL-01" => {
+            "Target country NL active: Dutch disposal/Verpact label (Weggooiwijzer) missing in ppwr_packaging.sorting_labels['NL']."
+        }
+        "PPWR-BE-01" => {
+            "Target country BE active: Belgian sorting label (Fost Plus / Valipac, NL/FR) missing in ppwr_packaging.sorting_labels['BE']."
+        }
+        "PPWR-PL-01" => {
+            "Target country PL active: Polish BDO register & packaging sorting label missing in ppwr_packaging.sorting_labels['PL'] (marketplace suspension risk)."
+        }
+        "PPWR-SE-01" => {
+            "Target country SE active: Swedish NPA/Nordic sorting label missing in ppwr_packaging.sorting_labels['SE']."
+        }
+        "PPWR-DK-01" => {
+            "Target country DK active: Danish packaging EPR & sorting label (Dansk Producentansvar) missing in ppwr_packaging.sorting_labels['DK']."
+        }
+        "PPWR-GR-01" => {
+            "Target country GR active: Greek packaging EPR/HERRCO sorting label missing in ppwr_packaging.sorting_labels['GR']."
+        }
+        "TRUST-001" => {
+            "Unverified draft (Tier 0 or Tier 3): human review and documented shop-operator approval required."
+        }
+        _ => return None,
+    };
+    Some(msg.to_string())
 }
 
 #[cfg(test)]
@@ -569,5 +684,38 @@ findings contains {
         assert_eq!(sev(&d_post, "AI-ACT-01"), Some(TrafficLight::Red));
         // Ab 2027-12-11 übernimmt der CRA vollständig von RED-DA
         assert_eq!(sev(&d_post, "RED-DA-01"), None);
+    }
+
+    #[test]
+    fn localizes_policy_findings_to_english_while_preserving_german() {
+        let engine = RegorusPolicyEngine::with_default_eu_pack();
+        let env = load_vectors().remove(1);
+        let ctx = EvaluationContext {
+            target_countries: vec!["DE".to_string(), "FR".to_string()],
+            evaluation_date: "2027-02-18".to_string(),
+        };
+        let decision_de = engine.evaluate(&env, &ctx).unwrap();
+        assert_ne!(decision_de.findings.len(), 0);
+
+        let mut decision_en = decision_de.clone();
+        localize_policy_decision(&mut decision_en, "en");
+        assert_eq!(decision_de.findings.len(), decision_en.findings.len());
+
+        let bat_de = decision_de
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "BAT-2027-01")
+            .unwrap();
+        let bat_en = decision_en
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "BAT-2027-01")
+            .unwrap();
+        assert!(bat_de.message.contains("EU-BatterieVO"));
+        assert!(bat_en.message.contains("EU Battery Regulation Art. 11"));
+
+        let mut unchanged = decision_de.clone();
+        localize_policy_decision(&mut unchanged, "de");
+        assert_eq!(unchanged.findings, decision_de.findings);
     }
 }

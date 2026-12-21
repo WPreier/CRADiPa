@@ -45,10 +45,16 @@ async fn main() {
     let node_id = node.node_id().to_string();
     let app = build_federation_router(node);
 
+    let en =
+        env::var("CRADIPA_LANG").is_ok_and(|v| v.trim().to_ascii_lowercase().starts_with("en"));
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .unwrap_or_else(|err| panic!("Bind auf {bind} fehlgeschlagen: {err}"));
-    println!("CRADiPa Federation-Node '{node_id}' läuft auf http://{bind}");
+    if en {
+        println!("CRADiPa Federation Node '{node_id}' listening on http://{bind}");
+    } else {
+        println!("CRADiPa Federation-Node '{node_id}' läuft auf http://{bind}");
+    }
     axum::serve(listener, app)
         .await
         .expect("Federation HTTP-Server-Fehler");

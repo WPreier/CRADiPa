@@ -9,23 +9,24 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CRADiPa – &lt;cradipa-passport&gt; Storefront Demo (strikte CSP)</title>
+  <title>CRADiPa – &lt;cradipa-passport&gt; Storefront Demo (DE / EN · Strict CSP)</title>
   <link rel="stylesheet" href="./demo.css" />
 </head>
 <body>
   <main>
-    <h1>CRADiPa Storefront-Widget Demo (&lt;cradipa-passport&gt;)</h1>
-    <p class="lead">Barrierefreies Web Component (WCAG 2.1 AA · strikte CSP <code>style-src 'self'</code> · Same-Origin JSON · Offline-WASM · Zero-Tracking).</p>
+    <h1>CRADiPa Storefront-Widget Demo (&lt;cradipa-passport&gt; · DE / EN)</h1>
+    <p class="lead">Barrierefreies Web Component / Accessible Web Component (WCAG 2.1 AA · strict CSP <code>style-src 'self'</code> · Same-Origin JSON · Offline-WASM · Zero-Tracking).</p>
 
     <div class="controls">
-      <button class="switch" type="button" id="btn-fritz">Offline-Demo: AVM FRITZ!Box 7690 (CRA Annex III Class I)</button>
-      <button class="switch" type="button" id="btn-fallback">Zero-JS / SSR Light-DOM Fallback anzeigen</button>
+      <button class="switch" type="button" id="btn-fritz-de">Offline-Demo (DE): AVM FRITZ!Box 7690</button>
+      <button class="switch" type="button" id="btn-fritz-en">Offline Demo (EN): AVM FRITZ!Box 7690</button>
+      <button class="switch" type="button" id="btn-fallback">Zero-JS / SSR Light-DOM Fallback</button>
     </div>
 
     <cradipa-passport id="demo-widget" stylesheet-url="./cradipa-passport.css" country="DE" lang="de">
       <section class="ssr-fallback">
-        <h2>Statischer Zero-JS-Pflichtblock (SSR-Fallback)</h2>
-        <p><strong>AVM FRITZ!Box 7690</strong> · GTIN 4023125030574 · Hersteller: AVM GmbH (DE) · Verpackung: PAP 20.</p>
+        <h2>Statischer Zero-JS-Pflichtblock / Static Zero-JS Mandatory Block (SSR Fallback)</h2>
+        <p><strong>AVM FRITZ!Box 7690</strong> · GTIN 4023125030574 · Manufacturer / Hersteller: AVM GmbH (DE) · Packaging / Verpackung: PAP 20.</p>
       </section>
     </cradipa-passport>
   </main>

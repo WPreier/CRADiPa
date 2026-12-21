@@ -7,7 +7,24 @@ Co-Autoren: Wolfgang Preier & Antigravity (Google DeepMind AI Assistant)
 
 # Changelog
 
+> 🌐 **Sprache / Language:** **Deutsch** · [English](CHANGELOG.en.md)
+
 Alle wesentlichen Änderungen an der Implementierung von **CRADiPa** werden in dieser Datei dokumentiert.
+
+## [0.14.0] - 2026-12-21
+
+### Hinzugefügt & Verifiziert (Vollständige Zweisprachigkeit DE / EN & Dokumenten-Komplettprüfung)
+- **Zweisprachige Software (Deutsch Standard + vollständiges Englisch):**
+  - **`cradipa-policy`:** Neue Funktion `localize_policy_decision(&mut PolicyDecision, lang)` übersetzt sämtliche 26 EU- & Länder-Policy-Befunde (`GPSR-001`, `CRA-001..004`, `MACH-2027-01`, `BAT-2027-01/02/DD-01`, `AI-ACT-01`, `DATA-ACT-01`, `EMPCO-01/02`, `RED-DA-01`, `PPWR-001`, `PPWR-FR..GR-01`, `WEEE-<LAND>-01`, `TRUST-001`) sauber ins Englische bei vollständigem Erhalt der deutschen Standardtexte (inkl. neuem Unit-Test).
+  - **`cradipa-ppwr`:** Neue Funktion `ppwr_art45_ar_warning_localized(dest, home, kg, lang)` liefert die PPWR-Art.-45-Fernabsatzwarnung wahlweise auf Deutsch oder Englisch.
+  - **`cradipa-mcp`:** `tools/list` unterstützt optional `params.lang` (`"de"` Standard / `"en"`) mit aktualisierten Beschreibungen für `CCE v0.1/v0.2`, 3D-PPWR & 2027-Regeln.
+  - **`cradipa-edge` HTTP-API & CLI:** Automatische Sprachauflösung (`?lang=en|de` und `Accept-Language`-Header) für `/api/v1/products/{gtin}`, `/api/v1/public/passport/{gtin}`, `/api/v1/products/{gtin}/approve`, `/api/v1/epr/export/{country}` (`X-PPWR-Art45-Warning`) und GS1 Digital Link `GET /01/{gtin14}` HTML; Fehlerbehebung in `POST /api/v1/products/{gtin}/supplier-request`, sodass `body_en` jetzt echte englische Policy-Aufzählungspunkte enthält; CLI (`cradipa-edge`, `cradipa-verify`, `cradipa-federation`, `xtask`) unterstützt `--lang en|de` und `CRADIPA_LANG=en|de`.
+  - **Web-UI (100 % strikte CSP `style-src 'self'; script-src 'self'`):** `<cradipa-passport>` Web Component (`web/passport-widget/`) und KMU-Admin-Dashboard (`web/edge-dashboard/`) mit interaktivem `DE | EN`-Umschalter, vollständiger Oberflächen-Lokalisierung und aktualisierter `demo.html` (`CCE v0.2`).
+  - **Shopware-6-App-Manifest:** `integrations/shopware6-app/manifest.xml` auf Version `0.14.0` synchronisiert (bereits zweisprachig EN + `de-DE`).
+- **Vollständige englische Dokumentations-Spiegelung & Qualitätsprüfung (beide Sprachen erhalten):**
+  - Alle deutschen Handbuch- & Sicherheitsdokumente (`SECURITY.md`, `docs/handbook/00`–`04`, `docs/security/sicherheitsprotokoll-v0.14.0.md`) auf konsistenten Stand `v0.14.0` bereinigt (16 Crates, 76 lokale / 78 CI-Tests, 26 Regeln, 140 SBOM-Komponenten).
+  - Komplette englische Spiegelung angelegt: `README.en.md`, `CHANGELOG.en.md`, `SECURITY.en.md`, `docs/en/handbook/00`–`04` und `docs/en/security/security-protocol-v0.11.0.md`, `v0.13.0`, `v0.14.0`.
+  - `cargo xtask version-check` (`CR-04`) prüft nun konsistent `Cargo.toml`, `README.md`, `README.en.md`, `CHANGELOG.md` und `CHANGELOG.en.md`.
 
 ## [0.13.0] - 2026-12-21
 
